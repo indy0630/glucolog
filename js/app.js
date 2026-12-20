@@ -1,0 +1,1601 @@
+/* ==========================================================================
+   app.js — Main application controller for 血糖ログ (GlucoLog)
+   ========================================================================== */
+(function () {
+  'use strict';
+
+  const Storage = window.GlucoStorage;
+  const Analytics = window.GlucoAnalytics;
+  const Importer = window.GlucoImporter;
+  const Exporter = window.GlucoExporter;
+  const Charts = window.GlucoCharts;
+
+  // ---------- Application State ----------
+  const state = {
+    view: 'home',
+    records: [],
+    medications: [],
+    presets: [],
+    settings: { ...Storage.DEFAULT_SETTINGS },
+
+    // Quick Entry state
+    entryTiming: 'breakfast_before',
+    entryTimingManual: false,
+    entrySelectedMeds: new Map(), // medId -> { medId, name, count, unit }
+    entryExtraTags: new Set(),
+
+    // Home mini chart
+    homeChartDays: 14,
+
+    // Analytics view state
+    analyticsDays: 30,
+    analyticsTiming: 'all',
+    hba1cDetailWindow: 90,
+
+    // Table view state
+    tableSearch: '',
+    tablePeriod: 'all',
+    tableTiming: 'all',
+    tableZone: 'all',
+    tableMed: 'all',
+    tableSort: 'date_desc',
+    tablePage: 1,
+    tablePageSize: 50,
+
+    // Edit modal state
+    editSelectedMeds: new Map(),
+    editExtraTags: new Set(),
+
+    // Import modal state
+    pendingImport: null,
+  };
+
+  let toastTimer = null;
+
+  // ---------- Helpers ----------
+  function $(id) {
+    return document.getElementById(id);
+  }
+
+  function escapeHtml(str) {
+    return String(str == null ? '' : str)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  function pad2(n) {
+    return String(n).padStart(2, '0');
+  }
+
+  function toDateInputValue(date) {
+    return `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}`;
+  }
+
+  function toTimeInputValue(date) {
+    return `${pad2(date.getHours())}:${pad2(date.getMinutes())}`;
+  }
+
+  function formatDateSlash(date) {
+    return `${date.getFullYear()}/${pad2(date.getMonth() + 1)}/${pad2(date.getDate())}`;
+  }
+
+  function formatDateTimeShort(ts) {
+    const d = new Date(ts);
+    const now = new Date();
+    const sameYear = d.getFullYear() === now.getFullYear();
+    const prefix = sameYear
+      ? `${d.getMonth() + 1}/${d.getDate()}`
+      : `${d.getFullYear()}/${d.getMonth() + 1}/${d.getDate()}`;
+    return `${prefix} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+  }
+
+  function formatDateTimeFull(ts) {
+    const d = new Date(ts);
+    const weekdays = ['日', '月', '火', '水', '木', '金', '土'];
+    return `${d.getFullYear()}/${pad2(d.getMonth() + 1)}/${pad2(d.getDate())}(${weekdays[d.getDay()]}) ${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+  }
+
+  function formatCount(n) {
+    const v = Math.round(Number(n) * 100) / 100;
+    return Number.isInteger(v) ? String(v) : String(v);
+  }
+
+  function suggestTimingByHour(hour) {
+    if (hour >= 4 && hour < 10) return 'breakfast_before';
+    if (hour >= 10 && hour < 11) return 'breakfast_after';
+    if (hour >= 11 && hour < 13) return 'lunch_before';
+    if (hour >= 13 && hour < 16) return 'lunch_after';
+    if (hour >= 16 && hour < 20) return 'dinner_before';
+    if (hour >= 20 && hour < 21) return 'dinner_after';
+    return 'bedtime';
+  }
+
+  function showToast(msg) {
+    const el = $('toast');
+    el.textContent = msg;
+    el.hidden = false;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => {
+      el.hidden = true;
+    }, 3000);
+  }
+
+  function filterByPeriod(records, days) {
+    if (days === 'all' || !days) return records;
+    const numDays = Number(days);
+    if (!isFinite(numDays) || numDays <= 0 || records.length === 0) return records;
+    // Anchor on latest record (or today if records are recent) so historical imports still display meaningfully!
+    const latestTs = records[0].timestamp;
+    const anchor = Date.now() - latestTs > 7 * 86400000 ? latestTs : Date.now();
+    const cutoff = anchor - numDays * 86400000;
+    return records.filter((r) => r.timestamp >= cutoff);
+  }
+
+  // ---------- View Navigation ----------
+  function switchView(viewName) {
+    state.view = viewName;
+    document.querySelectorAll('.view-section').forEach((sec) => {
+      sec.classList.toggle('active', sec.id === `view-${viewName}`);
+    });
+    document.querySelectorAll('[data-view]').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.view === viewName);
+    });
+
+    if (viewName === 'home') {
+      renderHomeSummary();
+      requestAnimationFrame(() => renderHomeChart());
+    } else if (viewName === 'charts') {
+      renderAnalytics();
+    } else if (viewName === 'table') {
+      renderTable();
+    } else if (viewName === 'settings') {
+      renderSettingsView();
+    }
+    window.scrollTo({ top: 0, behavior: 'instant' });
+  }
+
+  // ---------- Quick Entry Form ----------
+  function setEntryToNow() {
+    const now = new Date();
+    $('entryDate').value = toDateInputValue(now);
+    $('entryTime').value = toTimeInputValue(now);
+    if (!state.entryTimingManual) {
+      state.entryTiming = suggestTimingByHour(now.getHours());
+      renderEntryTimingChips();
+    }
+  }
+
+  function updateLiveGlucoseStatus() {
+    const wrap = $('glucoseInputWrap');
+    const statusEl = $('glucoseLiveStatus');
+    const raw = $('entryGlucose').value.trim();
+
+    wrap.classList.remove('zone-low', 'zone-normal', 'zone-elevated', 'zone-high');
+
+    if (!raw) {
+      statusEl.innerHTML = `<span class="status-dot"></span><span class="status-text">数値を入力</span>`;
+      return;
+    }
+
+    const val = Number(raw);
+    if (!isFinite(val) || val < 20 || val > 600) {
+      statusEl.innerHTML = `<span class="status-dot" style="background:#94A3B8"></span><span class="status-text">20〜600</span>`;
+      return;
+    }
+
+    const zone = Analytics.getGlucoseZone(val, state.settings);
+    wrap.classList.add(`zone-${zone.id}`);
+    statusEl.innerHTML = `<span class="status-dot" style="background:${zone.color}"></span><span class="status-text" style="color:${zone.color}">${zone.label}</span>`;
+  }
+
+  function renderEntryTimingChips() {
+    const container = $('entryTimingChips');
+    const displayTimings = Storage.TIMING_OPTIONS.filter((t) => t.id !== 'other');
+    container.innerHTML = displayTimings
+      .map(
+        (t) => `<button type="button" class="timing-chip ${state.entryTiming === t.id ? 'selected' : ''}" data-timing="${t.id}" role="radio" aria-checked="${state.entryTiming === t.id}">${t.label}</button>`
+      )
+      .join('');
+
+    $('timingAutoHint').textContent = state.entryTimingManual ? '選択済み' : '時刻から自動選択中';
+  }
+
+  function renderEntryMedChips() {
+    const presetRow = $('entryPresetRow');
+    const container = $('entryMedChips');
+
+    if (state.presets.length > 0) {
+      presetRow.hidden = false;
+      presetRow.innerHTML = state.presets
+        .map((p) => `<button type="button" class="preset-pill" data-preset-id="${escapeHtml(p.id)}">⚡ ${escapeHtml(p.name)}</button>`)
+        .join('');
+    } else {
+      presetRow.hidden = true;
+      presetRow.innerHTML = '';
+    }
+
+    if (state.medications.length === 0) {
+      container.innerHTML = `
+        <div class="med-empty-hint">
+          <span>お薬を登録すると、ここから1タップで記録できます</span>
+          <button type="button" class="btn btn-outline btn-sm" id="inlineGoMedsBtn">薬を登録</button>
+        </div>
+      `;
+      const btn = $('inlineGoMedsBtn');
+      if (btn) btn.addEventListener('click', () => switchView('settings'));
+      return;
+    }
+
+    container.innerHTML = state.medications
+      .map((med) => {
+        const sel = state.entrySelectedMeds.get(med.id);
+        const isSel = Boolean(sel);
+        const countVal = isSel ? sel.count : med.defaultCount;
+        return `
+          <div class="med-chip ${isSel ? 'selected' : ''}" data-med-id="${escapeHtml(med.id)}">
+            <button type="button" class="med-chip-toggle" data-action="toggle-med" data-med-id="${escapeHtml(med.id)}">
+              <span class="med-dot" style="background:${escapeHtml(med.color || '#0F766E')}"></span>
+              <span>${escapeHtml(med.name)}</span>
+              ${!isSel ? `<span style="color:var(--text-muted);font-size:12px;">${formatCount(med.defaultCount)}${escapeHtml(med.unit || '錠')}</span>` : ''}
+            </button>
+            ${
+              isSel
+                ? `<div class="med-stepper">
+                    <button type="button" class="step-btn" data-action="dec-med" data-med-id="${escapeHtml(med.id)}" aria-label="減らす">−</button>
+                    <span class="med-count-label">${formatCount(countVal)}${escapeHtml(med.unit || '錠')}</span>
+                    <button type="button" class="step-btn" data-action="inc-med" data-med-id="${escapeHtml(med.id)}" aria-label="増やす">＋</button>
+                  </div>`
+                : ''
+            }
+          </div>
+        `;
+      })
+      .join('');
+  }
+
+  function renderEntryExtraTags() {
+    const container = $('entryExtraTags');
+    container.innerHTML = Storage.EXTRA_TAGS.map(
+      (tag) => `<button type="button" class="extra-tag-chip ${state.entryExtraTags.has(tag) ? 'selected' : ''}" data-extra-tag="${escapeHtml(tag)}">${escapeHtml(tag)}</button>`
+    ).join('');
+  }
+
+  function applyMedicationPreset(presetId) {
+    const preset = state.presets.find((p) => p.id === presetId);
+    if (!preset) return;
+    for (const item of preset.items || []) {
+      const med = state.medications.find((m) => m.id === item.medId);
+      if (med) {
+        state.entrySelectedMeds.set(med.id, {
+          medId: med.id,
+          name: med.name,
+          count: item.count || med.defaultCount || 1,
+          unit: med.unit || '錠',
+        });
+      }
+    }
+    renderEntryMedChips();
+    showToast(`「${preset.name}」を選択しました`);
+  }
+
+  async function handleQuickEntrySubmit(ev) {
+    ev.preventDefault();
+    const glucoseVal = Math.round(Number($('entryGlucose').value));
+    if (!isFinite(glucoseVal) || glucoseVal < 20 || glucoseVal > 600) {
+      showToast('血糖値は20〜600の範囲で入力してください');
+      $('entryGlucose').focus();
+      return;
+    }
+
+    const dateStr = $('entryDate').value;
+    const timeStr = $('entryTime').value || '00:00';
+    const [y, m, d] = dateStr.split('-').map(Number);
+    const [hh, mm] = timeStr.split(':').map(Number);
+    const ts = new Date(y, m - 1, d, hh, mm, 0).getTime();
+
+    const meds = Array.from(state.entrySelectedMeds.values());
+    const extraTags = Array.from(state.entryExtraTags);
+    const note = $('entryNote').value.trim();
+
+    const rec = await Storage.saveRecord({
+      timestamp: ts,
+      glucose: glucoseVal,
+      timing: state.entryTiming,
+      extraTags,
+      medications: meds,
+      note,
+      source: 'manual',
+    });
+
+    state.records.push(rec);
+    state.records.sort((a, b) => b.timestamp - a.timestamp);
+
+    // Reset entry form cleanly for next measurement
+    $('entryGlucose').value = '';
+    $('entryNote').value = '';
+    state.entrySelectedMeds.clear();
+    state.entryExtraTags.clear();
+    state.entryTimingManual = false;
+    const disc = $('entryExtrasDisclosure');
+    if (disc) disc.open = false;
+    setEntryToNow();
+    updateLiveGlucoseStatus();
+    renderEntryMedChips();
+    renderEntryExtraTags();
+
+    renderAllAfterDataChange();
+    showToast(`${glucoseVal} mg/dL を記録しました`);
+  }
+
+  // ---------- Header & Home HbA1c Rendering ----------
+  function renderHbA1cHtml(res, detailed) {
+    if (!res.ready) {
+      const daysPct = Math.round(res.daysProgress * 100);
+      const countPct = Math.round(res.countProgress * 100);
+      const needs = [];
+      if (res.missingDays > 0) needs.push(`あと${res.missingDays}日`);
+      if (res.missingCount > 0) needs.push(`あと${res.missingCount}回`);
+      const needText = needs.length > 0 ? needs.join('・') : 'あと少し';
+
+      return `
+        <div class="hba1c-progress-box">
+          <p class="hba1c-progress-msg">情報が集まると自動で計算されます（${needText}）</p>
+          <div class="progress-row">
+            <span>測定日数</span>
+            <div class="progress-track"><div class="progress-fill" style="width:${daysPct}%"></div></div>
+            <span style="text-align:right;font-variant-numeric:tabular-nums;">${res.uniqueDays} / ${res.minDays}日</span>
+          </div>
+          <div class="progress-row">
+            <span>測定回数</span>
+            <div class="progress-track"><div class="progress-fill" style="width:${countPct}%"></div></div>
+            <span style="text-align:right;font-variant-numeric:tabular-nums;">${res.count} / ${res.minCount}回</span>
+          </div>
+          <p class="medical-note">直近${res.windowDays}日間で${res.minDays}日以上・${res.minCount}回以上の記録が集まると推定HbA1cを算出します。MySugrのExcelを取り込むとすぐに表示できます。</p>
+        </div>
+      `;
+    }
+
+    const statusToneClass =
+      res.status.tone === 'good' || res.status.tone === 'normal'
+        ? 'badge-good'
+        : res.status.tone === 'warn'
+        ? 'badge-warn'
+        : 'badge-high';
+
+    const extraRows = detailed
+      ? `
+        <div style="margin-top:12px;padding-top:12px;border-top:1px solid var(--border);display:grid;grid-template-columns:repeat(2,1fr);gap:10px;font-size:13px;">
+          <div><span class="hm-label">GMI指標（CGM近似）</span><div class="hm-val">${res.gmi.toFixed(1)}%</div></div>
+          <div><span class="hm-label">変動係数 (CV)</span><div class="hm-val">${res.cv.toFixed(1)}% <span style="font-size:11px;font-weight:500;color:var(--text-muted);">${res.cv <= 36 ? '安定' : '変動大'}</span></div></div>
+          <div><span class="hm-label">対象期間</span><div class="hm-val" style="font-size:13px;">${formatDateSlash(res.startDate)} 〜 ${formatDateSlash(res.endDate)}</div></div>
+          <div><span class="hm-label">算出根拠</span><div class="hm-val" style="font-size:13px;">${res.uniqueDays}日間・${res.count}回測定</div></div>
+        </div>
+      `
+      : '';
+
+    return `
+      <div class="hba1c-hero">
+        <div>
+          <div class="hba1c-main-num">
+            <span class="hba1c-value">${res.eHbA1c.toFixed(1)}</span>
+            <span class="hba1c-pct">%</span>
+          </div>
+          <div style="margin-top:5px;">
+            <span class="badge ${statusToneClass}">${res.status.label}</span>
+          </div>
+        </div>
+        <div class="hba1c-metrics">
+          <div class="hm-item">
+            <span class="hm-label">平均血糖値</span>
+            <span class="hm-val">${Math.round(res.mean)} mg/dL</span>
+          </div>
+          <div class="hm-item">
+            <span class="hm-label">目標内率</span>
+            <span class="hm-val">${Math.round(res.tir.inRangePct)}%</span>
+          </div>
+          <div class="hm-item">
+            <span class="hm-label">測定数</span>
+            <span class="hm-val">${res.count}回/${res.uniqueDays}日</span>
+          </div>
+        </div>
+      </div>
+      ${extraRows}
+      <p class="medical-note">※ADAG式 (平均血糖+46.7)÷28.7 による参考推定値です。診断や治療の判断は医療機関の検査値をご確認ください。</p>
+    `;
+  }
+
+  function renderHomeSummary() {
+    const hba1c = Analytics.computeHbA1c(state.records, state.settings);
+
+    // Header pill
+    $('headerHba1cVal').textContent = hba1c.ready ? `${hba1c.eHbA1c.toFixed(1)}%` : `${hba1c.count}/${hba1c.minCount}回`;
+
+    // Home HbA1c Card
+    const rangeText = hba1c.ready
+      ? `${formatDateSlash(hba1c.startDate)} 〜 ${formatDateSlash(hba1c.endDate)}（${hba1c.windowDays}日間）`
+      : `直近${hba1c.windowDays}日間の記録から算出`;
+    $('homeHba1cRange').textContent = rangeText;
+
+    const confBadge = $('homeHba1cConfidence');
+    if (hba1c.ready) {
+      confBadge.textContent = hba1c.confidence.label;
+      confBadge.className = 'badge ' + (hba1c.confidence.level === 'high' ? 'badge-good' : hba1c.confidence.level === 'medium' ? 'badge' : 'badge-warn');
+    } else {
+      confBadge.textContent = 'データ収集中';
+      confBadge.className = 'badge';
+    }
+    $('homeHba1cBody').innerHTML = renderHbA1cHtml(hba1c, false);
+
+    // Recent Records (latest 8)
+    const recentList = $('homeRecentList');
+    const recent = state.records.slice(0, 8);
+    $('homeRecentSub').textContent = state.records.length > 0 ? `全${state.records.length.toLocaleString()}件中 最新${recent.length}件` : 'まだ記録がありません';
+
+    if (recent.length === 0) {
+      recentList.innerHTML = `<div class="empty-box">左のフォームから記録するか、右上の「MySugr取込」から過去のExcelデータを取り込めます。</div>`;
+      return;
+    }
+
+    recentList.innerHTML = recent
+      .map((r) => {
+        const zone = Analytics.getGlucoseZone(r.glucose, state.settings);
+        const timing = Storage.getTimingMeta(r.timing).label;
+        const medsText = (r.medications || []).map((m) => `${m.name} ${formatCount(m.count)}${m.unit || '錠'}`).join('・');
+        const subParts = [];
+        if (medsText) subParts.push(`💊 ${medsText}`);
+        if (r.extraTags && r.extraTags.length) subParts.push(r.extraTags.join('・'));
+        if (r.note) subParts.push(r.note);
+        return `
+          <div class="recent-item" data-edit-id="${escapeHtml(r.id)}" title="クリックして編集">
+            <div class="recent-left">
+              <div class="val-pill zone-${zone.id}">${r.glucose}</div>
+              <div class="recent-meta">
+                <div class="recent-top">
+                  <span class="recent-dt">${formatDateTimeShort(r.timestamp)}</span>
+                  <span class="timing-tag">${escapeHtml(timing)}</span>
+                </div>
+                ${subParts.length > 0 ? `<div class="recent-sub">${escapeHtml(subParts.join(' / '))}</div>` : ''}
+              </div>
+            </div>
+            <span style="color:var(--text-muted);font-size:13px;">›</span>
+          </div>
+        `;
+      })
+      .join('');
+  }
+
+  function renderHomeChart() {
+    const canvas = $('homeTrendCanvas');
+    if (!canvas || state.view !== 'home') return;
+    const subset = filterByPeriod(state.records, state.homeChartDays);
+    if (subset.length > 0) {
+      const oldest = new Date(subset[subset.length - 1].timestamp);
+      const newest = new Date(subset[0].timestamp);
+      $('homeChartSub').textContent = `${formatDateSlash(oldest)} 〜 ${formatDateSlash(newest)}（${subset.length}件）`;
+    } else {
+      $('homeChartSub').textContent = `直近${state.homeChartDays}日間`;
+    }
+    Charts.renderTrendChart(canvas, subset, state.settings, { compact: true });
+  }
+
+  // ---------- Analytics View ----------
+  function getFilteredAnalyticsRecords() {
+    let list = filterByPeriod(state.records, state.analyticsDays);
+    const tf = state.analyticsTiming;
+    if (tf === 'before') {
+      list = list.filter((r) => Storage.getTimingMeta(r.timing).group === 'before');
+    } else if (tf === 'after') {
+      list = list.filter((r) => Storage.getTimingMeta(r.timing).group === 'after');
+    } else if (tf !== 'all') {
+      list = list.filter((r) => r.timing === tf);
+    }
+    return list;
+  }
+
+  function renderAnalytics() {
+    if (state.view !== 'charts') return;
+    const filtered = getFilteredAnalyticsRecords();
+    const stats = Analytics.computeBasicStats(filtered, state.settings);
+
+    // KPI Cards
+    const kpiGrid = $('analyticsKpiGrid');
+    if (stats.count === 0) {
+      kpiGrid.innerHTML = `
+        <div class="kpi-card"><div class="kpi-label">平均血糖値</div><div class="kpi-val">--</div></div>
+        <div class="kpi-card"><div class="kpi-label">目標範囲内 (TIR)</div><div class="kpi-val">--</div></div>
+        <div class="kpi-card"><div class="kpi-label">最高 / 最低</div><div class="kpi-val">--</div></div>
+        <div class="kpi-card"><div class="kpi-label">標準偏差 / CV</div><div class="kpi-val">--</div></div>
+      `;
+    } else {
+      kpiGrid.innerHTML = `
+        <div class="kpi-card">
+          <div class="kpi-label">平均血糖値（${stats.count}回・${stats.uniqueDays}日）</div>
+          <div class="kpi-val" style="color:var(--accent)">${Math.round(stats.mean)}<span class="kpi-unit">mg/dL</span></div>
+          <div class="kpi-sub">参考eHbA1c: ${Analytics.calcAdagHbA1c(stats.mean).toFixed(1)}%</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">目標範囲内率（TIR）</div>
+          <div class="kpi-val">${Math.round(stats.tir.inRangePct)}<span class="kpi-unit">%</span></div>
+          <div class="kpi-sub">${stats.tir.inRange} / ${stats.count}回が目標内</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">最高 / 最低</div>
+          <div class="kpi-val">${stats.max}<span class="kpi-unit">/ ${stats.min}</span></div>
+          <div class="kpi-sub">幅: ${stats.max - stats.min} mg/dL</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">ばらつき（SD / CV）</div>
+          <div class="kpi-val">±${Math.round(stats.sd)}<span class="kpi-unit">(${stats.cv.toFixed(0)}%)</span></div>
+          <div class="kpi-sub">${stats.cv <= 36 ? '安定した推移です' : 'やや変動が大きめです'}</div>
+        </div>
+      `;
+    }
+
+    // TIR Bar
+    $('tirRangeLabel').textContent = `目標範囲: ${state.settings.lowThreshold}〜${state.settings.highThreshold} mg/dL`;
+    const tirWrap = $('tirBarWrap');
+    if (stats.count === 0) {
+      tirWrap.innerHTML = `<div class="empty-box" style="padding:10px;">対象期間のデータがありません</div>`;
+    } else {
+      const t = stats.tir;
+      tirWrap.innerHTML = `
+        <div class="tir-stacked">
+          <div class="tir-seg" style="width:${t.lowPct}%;background:var(--low);" title="低血糖 ${t.low}回"></div>
+          <div class="tir-seg" style="width:${t.inRangePct}%;background:var(--normal);" title="目標内 ${t.inRange}回"></div>
+          <div class="tir-seg" style="width:${t.elevatedPct}%;background:var(--elevated);" title="やや高め ${t.elevated}回"></div>
+          <div class="tir-seg" style="width:${t.highPct}%;background:var(--high);" title="高め ${t.high}回"></div>
+        </div>
+        <div class="tir-legend">
+          <span class="leg-item"><i class="leg-dot" style="background:var(--low)"></i>低血糖 (&lt;${state.settings.lowThreshold}): <strong>${t.lowPct.toFixed(1)}%</strong> (${t.low}回)</span>
+          <span class="leg-item"><i class="leg-dot" style="background:var(--normal)"></i>目標内: <strong>${t.inRangePct.toFixed(1)}%</strong> (${t.inRange}回)</span>
+          <span class="leg-item"><i class="leg-dot" style="background:var(--elevated)"></i>やや高め: <strong>${t.elevatedPct.toFixed(1)}%</strong> (${t.elevated}回)</span>
+          <span class="leg-item"><i class="leg-dot" style="background:var(--high)"></i>高め (&gt;${state.settings.veryHighThreshold}): <strong>${t.highPct.toFixed(1)}%</strong> (${t.high}回)</span>
+        </div>
+      `;
+    }
+
+    // Timing Breakdown
+    const breakdown = Analytics.computeTimingBreakdown(filtered, state.settings);
+    const tbEl = $('timingBreakdownList');
+    if (breakdown.length === 0) {
+      tbEl.innerHTML = `<div class="empty-box">表示できるデータがありません</div>`;
+    } else {
+      const maxMean = Math.max(...breakdown.map((b) => b.mean), 180);
+      tbEl.innerHTML = breakdown
+        .map((b) => {
+          const pct = Math.min(100, (b.mean / maxMean) * 100);
+          return `
+            <div class="tb-row">
+              <div class="tb-label">${escapeHtml(b.label)}</div>
+              <div class="tb-bar-track">
+                <div class="tb-bar-fill" style="width:${pct}%;background:${b.zone.color};"></div>
+              </div>
+              <div class="tb-nums">
+                <strong style="color:${b.zone.color}">${Math.round(b.mean)}</strong>
+                <span style="color:var(--text-muted);font-size:11.5px;"> (${b.count}回)</span>
+              </div>
+            </div>
+          `;
+        })
+        .join('');
+    }
+
+    // Detailed HbA1c panel
+    const hba1cDetail = Analytics.computeHbA1c(state.records, state.settings, state.hba1cDetailWindow);
+    $('analyticsHba1cDetail').innerHTML = renderHbA1cHtml(hba1cDetail, true);
+
+    // Draw Canvas charts on next frame so layout widths are final
+    requestAnimationFrame(() => {
+      Charts.renderTrendChart($('mainTrendCanvas'), filtered, state.settings, { compact: false });
+      Charts.renderTimeOfDayChart($('timeOfDayCanvas'), filtered, state.settings);
+      Charts.renderMonthlyChart($('monthlyCanvas'), Analytics.computeMonthlySeries(state.records));
+    });
+  }
+
+  // ---------- Records Table View ----------
+  function populateTableMedFilter() {
+    const sel = $('tableMedFilter');
+    const prev = sel.value;
+    const medNames = new Set(state.medications.map((m) => m.name));
+    for (const r of state.records) {
+      for (const m of r.medications || []) medNames.add(m.name);
+    }
+    const sorted = Array.from(medNames).sort();
+    sel.innerHTML =
+      `<option value="all">服薬：すべて</option><option value="with_meds">服薬ありのみ</option>` +
+      sorted.map((name) => `<option value="med:${escapeHtml(name)}">${escapeHtml(name)}</option>`).join('');
+    if (Array.from(sel.options).some((o) => o.value === prev)) {
+      sel.value = prev;
+    } else {
+      sel.value = 'all';
+      state.tableMed = 'all';
+    }
+  }
+
+  function getFilteredTableRecords() {
+    let list = filterByPeriod(state.records, state.tablePeriod);
+
+    if (state.tableTiming !== 'all') {
+      list = list.filter((r) => r.timing === state.tableTiming);
+    }
+    if (state.tableZone !== 'all') {
+      list = list.filter((r) => Analytics.getGlucoseZone(r.glucose, state.settings).id === state.tableZone);
+    }
+    if (state.tableMed === 'with_meds') {
+      list = list.filter((r) => r.medications && r.medications.length > 0);
+    } else if (state.tableMed.startsWith('med:')) {
+      const targetName = state.tableMed.slice(4);
+      list = list.filter((r) => (r.medications || []).some((m) => m.name === targetName));
+    }
+
+    const q = state.tableSearch.trim().toLowerCase();
+    if (q) {
+      list = list.filter((r) => {
+        const hay = [
+          formatDateTimeFull(r.timestamp),
+          String(r.glucose),
+          Storage.getTimingMeta(r.timing).label,
+          ...(r.extraTags || []),
+          ...(r.medications || []).map((m) => m.name),
+          r.note || '',
+        ]
+          .join(' ')
+          .toLowerCase();
+        return hay.includes(q);
+      });
+    }
+
+    const sorted = [...list];
+    if (state.tableSort === 'date_desc') sorted.sort((a, b) => b.timestamp - a.timestamp);
+    else if (state.tableSort === 'date_asc') sorted.sort((a, b) => a.timestamp - b.timestamp);
+    else if (state.tableSort === 'glucose_desc') sorted.sort((a, b) => b.glucose - a.glucose);
+    else if (state.tableSort === 'glucose_asc') sorted.sort((a, b) => a.glucose - b.glucose);
+    return sorted;
+  }
+
+  function renderTable() {
+    populateTableMedFilter();
+    const list = getFilteredTableRecords();
+    const total = list.length;
+    const totalPages = Math.max(1, Math.ceil(total / state.tablePageSize));
+    if (state.tablePage > totalPages) state.tablePage = totalPages;
+
+    const start = (state.tablePage - 1) * state.tablePageSize;
+    const pageRows = list.slice(start, start + state.tablePageSize);
+
+    const avgText =
+      total > 0
+        ? `（平均 ${Math.round(list.reduce((s, r) => s + r.glucose, 0) / total)} mg/dL）`
+        : '';
+    $('tableCountInfo').textContent = `${total.toLocaleString()}件 ${avgText}`;
+
+    const tbody = $('recordsTableBody');
+    if (pageRows.length === 0) {
+      tbody.innerHTML = `<tr><td colspan="6" class="empty-box">条件に一致する記録がありません</td></tr>`;
+    } else {
+      tbody.innerHTML = pageRows
+        .map((r) => {
+          const zone = Analytics.getGlucoseZone(r.glucose, state.settings);
+          const timing = Storage.getTimingMeta(r.timing).label;
+          const medsHtml = (r.medications || [])
+            .map((m) => `<span class="table-med-pill">${escapeHtml(m.name)} ${formatCount(m.count)}${escapeHtml(m.unit || '錠')}</span>`)
+            .join('');
+          const tagsHtml = (r.extraTags || []).map((t) => `<span class="table-extra-tag">${escapeHtml(t)}</span>`).join('');
+          const noteHtml = r.note ? `<span>${escapeHtml(r.note)}</span>` : '';
+
+          return `
+            <tr>
+              <td style="white-space:nowrap;font-variant-numeric:tabular-nums;">${formatDateTimeFull(r.timestamp)}</td>
+              <td class="num-col"><span class="val-pill zone-${zone.id}" style="display:inline-block;min-width:52px;font-size:14px;padding:3px 7px;">${r.glucose}</span></td>
+              <td><span class="timing-tag">${escapeHtml(timing)}</span></td>
+              <td>${medsHtml || '<span style="color:var(--text-muted)">—</span>'}</td>
+              <td>${tagsHtml}${noteHtml || (!tagsHtml ? '<span style="color:var(--text-muted)">—</span>' : '')}</td>
+              <td class="act-col">
+                <button type="button" class="btn-ghost-xs" data-edit-id="${escapeHtml(r.id)}">編集</button>
+              </td>
+            </tr>
+          `;
+        })
+        .join('');
+    }
+
+    const pag = $('tablePagination');
+    if (total <= state.tablePageSize) {
+      pag.innerHTML = `<span>全 ${total.toLocaleString()} 件を表示</span><div></div>`;
+    } else {
+      pag.innerHTML = `
+        <span>${start + 1}〜${Math.min(start + state.tablePageSize, total)}件 / 全${total.toLocaleString()}件（${state.tablePage}/${totalPages}ページ）</span>
+        <div class="page-btns">
+          <button type="button" class="btn btn-outline btn-sm" id="prevPageBtn" ${state.tablePage <= 1 ? 'disabled' : ''}>前へ</button>
+          <button type="button" class="btn btn-outline btn-sm" id="nextPageBtn" ${state.tablePage >= totalPages ? 'disabled' : ''}>次へ</button>
+        </div>
+      `;
+      const prevBtn = $('prevPageBtn');
+      const nextBtn = $('nextPageBtn');
+      if (prevBtn) prevBtn.addEventListener('click', () => { state.tablePage--; renderTable(); });
+      if (nextBtn) nextBtn.addEventListener('click', () => { state.tablePage++; renderTable(); });
+    }
+  }
+
+  // ---------- Settings & Medication Manager ----------
+  function renderSettingsView() {
+    // Medication Master List
+    const listEl = $('medMasterList');
+    if (state.medications.length === 0) {
+      listEl.innerHTML = `<div class="empty-box">まだお薬が登録されていません。上のフォームから追加するか、MySugrのExcelを取り込むと自動登録されます。</div>`;
+    } else {
+      listEl.innerHTML = state.medications
+        .map(
+          (m, idx) => `
+          <div class="med-master-row">
+            <div class="med-master-info">
+              <span class="med-dot" style="background:${escapeHtml(m.color || '#0F766E')}"></span>
+              <span class="med-master-name">${escapeHtml(m.name)}</span>
+              <span class="med-master-default">標準: ${formatCount(m.defaultCount)}${escapeHtml(m.unit || '錠')}</span>
+            </div>
+            <div class="med-master-actions">
+              <button type="button" class="btn-ghost-xs" data-med-move="up" data-idx="${idx}" ${idx === 0 ? 'disabled' : ''} title="上へ">↑</button>
+              <button type="button" class="btn-ghost-xs" data-med-move="down" data-idx="${idx}" ${idx === state.medications.length - 1 ? 'disabled' : ''} title="下へ">↓</button>
+              <button type="button" class="btn-ghost-xs" style="color:var(--low);" data-med-del="${escapeHtml(m.id)}">削除</button>
+            </div>
+          </div>
+        `
+        )
+        .join('');
+    }
+
+    // Presets List
+    const presetEl = $('presetMasterList');
+    if (state.presets.length === 0) {
+      presetEl.innerHTML = `<div class="empty-box" style="padding:14px;">セットは未登録です（例：「朝の薬」を作ると複数のお薬を1タップで選択できます）</div>`;
+    } else {
+      presetEl.innerHTML = state.presets
+        .map((p) => {
+          const names = (p.items || [])
+            .map((it) => {
+              const med = state.medications.find((m) => m.id === it.medId);
+              return med ? `${med.name} ${formatCount(it.count || med.defaultCount)}${med.unit || '錠'}` : null;
+            })
+            .filter(Boolean)
+            .join('、');
+          return `
+            <div class="med-master-row">
+              <div>
+                <div class="med-master-name">⚡ ${escapeHtml(p.name)}</div>
+                <div class="card-sub">${escapeHtml(names || '薬が削除されています')}</div>
+              </div>
+              <button type="button" class="btn-ghost-xs" style="color:var(--low);" data-preset-del="${escapeHtml(p.id)}">削除</button>
+            </div>
+          `;
+        })
+        .join('');
+    }
+
+    // Settings Form
+    $('setLow').value = state.settings.lowThreshold;
+    $('setHigh').value = state.settings.highThreshold;
+    $('setVeryHigh').value = state.settings.veryHighThreshold;
+    $('setHba1cAnchor').value = state.settings.hba1cAnchor || 'latest';
+  }
+
+  async function handleAddMedication(ev) {
+    ev.preventDefault();
+    const name = $('newMedName').value.trim();
+    const count = Math.round(Number($('newMedCount').value) * 100) / 100;
+    const unit = $('newMedUnit').value || '錠';
+    if (!name) return;
+
+    if (state.medications.some((m) => m.name === name)) {
+      showToast(`「${name}」はすでに登録されています`);
+      return;
+    }
+
+    const color = Storage.MED_COLORS[state.medications.length % Storage.MED_COLORS.length];
+    state.medications.push({
+      id: Storage.generateId(),
+      name,
+      defaultCount: count > 0 ? count : 1,
+      unit,
+      color,
+    });
+
+    await Storage.saveMeta('medications', state.medications);
+    $('newMedName').value = '';
+    $('newMedCount').value = '1';
+    renderSettingsView();
+    renderEntryMedChips();
+    showToast(`「${name} ${formatCount(count)}${unit}」を登録しました`);
+  }
+
+  // ---------- Edit Record Modal ----------
+  function openEditModal(recId) {
+    const rec = state.records.find((r) => r.id === recId);
+    if (!rec) return;
+
+    $('editRecId').value = rec.id;
+    const d = new Date(rec.timestamp);
+    $('editDate').value = toDateInputValue(d);
+    $('editTime').value = toTimeInputValue(d);
+    $('editGlucose').value = rec.glucose;
+
+    const timingSel = $('editTiming');
+    timingSel.innerHTML = Storage.TIMING_OPTIONS.map(
+      (t) => `<option value="${t.id}" ${t.id === rec.timing ? 'selected' : ''}>${t.label}</option>`
+    ).join('');
+
+    $('editNote').value = rec.note || '';
+
+    state.editSelectedMeds = new Map();
+    for (const m of rec.medications || []) {
+      const master = state.medications.find((x) => x.id === m.medId || x.name === m.name);
+      const key = master ? master.id : `ad_hoc_${m.name}`;
+      state.editSelectedMeds.set(key, {
+        medId: master ? master.id : null,
+        name: m.name,
+        count: m.count || 1,
+        unit: m.unit || (master ? master.unit : '錠'),
+      });
+    }
+
+    state.editExtraTags = new Set(rec.extraTags || []);
+    renderEditMedChips();
+    renderEditExtraTags();
+    $('editModal').hidden = false;
+  }
+
+  function renderEditMedChips() {
+    const container = $('editMedChips');
+    const items = [...state.medications];
+    // Include any historical meds recorded on this entry that aren't in master list
+    for (const [k, v] of state.editSelectedMeds.entries()) {
+      if (k.startsWith('ad_hoc_')) {
+        items.push({ id: k, name: v.name, defaultCount: v.count, unit: v.unit, color: '#64748B' });
+      }
+    }
+
+    if (items.length === 0) {
+      container.innerHTML = `<span class="card-sub">登録されているお薬はありません</span>`;
+      return;
+    }
+
+    container.innerHTML = items
+      .map((med) => {
+        const sel = state.editSelectedMeds.get(med.id);
+        const isSel = Boolean(sel);
+        const countVal = isSel ? sel.count : med.defaultCount;
+        return `
+          <div class="med-chip ${isSel ? 'selected' : ''}">
+            <button type="button" class="med-chip-toggle" data-edit-med-action="toggle" data-med-id="${escapeHtml(med.id)}">
+              <span class="med-dot" style="background:${escapeHtml(med.color || '#0F766E')}"></span>
+              <span>${escapeHtml(med.name)}</span>
+            </button>
+            ${
+              isSel
+                ? `<div class="med-stepper">
+                    <button type="button" class="step-btn" data-edit-med-action="dec" data-med-id="${escapeHtml(med.id)}">−</button>
+                    <span class="med-count-label">${formatCount(countVal)}${escapeHtml(med.unit || '錠')}</span>
+                    <button type="button" class="step-btn" data-edit-med-action="inc" data-med-id="${escapeHtml(med.id)}">＋</button>
+                  </div>`
+                : ''
+            }
+          </div>
+        `;
+      })
+      .join('');
+  }
+
+  function renderEditExtraTags() {
+    const allTags = [...new Set([...Storage.EXTRA_TAGS, ...Array.from(state.editExtraTags)])];
+    $('editExtraTags').innerHTML = allTags
+      .map(
+        (tag) => `<button type="button" class="extra-tag-chip ${state.editExtraTags.has(tag) ? 'selected' : ''}" data-edit-extra-tag="${escapeHtml(tag)}">${escapeHtml(tag)}</button>`
+      )
+      .join('');
+  }
+
+  async function handleEditSave(ev) {
+    ev.preventDefault();
+    const id = $('editRecId').value;
+    const existing = state.records.find((r) => r.id === id);
+    if (!existing) return;
+
+    const [y, m, d] = $('editDate').value.split('-').map(Number);
+    const [hh, mm] = $('editTime').value.split(':').map(Number);
+    const ts = new Date(y, m - 1, d, hh, mm, 0).getTime();
+    const glucose = Math.round(Number($('editGlucose').value));
+
+    const updated = await Storage.saveRecord({
+      ...existing,
+      timestamp: ts,
+      glucose,
+      timing: $('editTiming').value,
+      medications: Array.from(state.editSelectedMeds.values()),
+      extraTags: Array.from(state.editExtraTags),
+      note: $('editNote').value.trim(),
+    });
+
+    const idx = state.records.findIndex((r) => r.id === id);
+    if (idx >= 0) state.records[idx] = updated;
+    state.records.sort((a, b) => b.timestamp - a.timestamp);
+
+    $('editModal').hidden = true;
+    renderAllAfterDataChange();
+    showToast('記録を更新しました');
+  }
+
+  async function handleEditDelete() {
+    const id = $('editRecId').value;
+    if (!confirm('この記録を削除してもよろしいですか？')) return;
+    await Storage.deleteRecord(id);
+    state.records = state.records.filter((r) => r.id !== id);
+    $('editModal').hidden = true;
+    renderAllAfterDataChange();
+    showToast('記録を削除しました');
+  }
+
+  // ---------- Preset Modal ----------
+  function openPresetModal() {
+    if (state.medications.length === 0) {
+      showToast('先に「お薬の事前登録」から薬を1つ以上登録してください');
+      return;
+    }
+    $('presetName').value = '';
+    $('presetMedPicker').innerHTML = state.medications
+      .map(
+        (m) => `
+        <label class="preset-pick-row">
+          <span style="display:flex;align-items:center;gap:8px;font-weight:600;">
+            <input type="checkbox" class="preset-med-chk" value="${escapeHtml(m.id)}">
+            <span class="med-dot" style="background:${escapeHtml(m.color)}"></span>
+            <span>${escapeHtml(m.name)}</span>
+          </span>
+          <span style="font-size:13px;color:var(--text-secondary);">${formatCount(m.defaultCount)}${escapeHtml(m.unit || '錠')}</span>
+        </label>
+      `
+      )
+      .join('');
+    $('presetModal').hidden = false;
+  }
+
+  async function handleSavePreset(ev) {
+    ev.preventDefault();
+    const name = $('presetName').value.trim();
+    const checkedIds = Array.from(document.querySelectorAll('.preset-med-chk:checked')).map((el) => el.value);
+    if (!name || checkedIds.length === 0) {
+      showToast('セット名と1つ以上のお薬を選択してください');
+      return;
+    }
+    const items = checkedIds.map((id) => {
+      const m = state.medications.find((x) => x.id === id);
+      return { medId: id, count: m ? m.defaultCount : 1 };
+    });
+    state.presets.push({ id: Storage.generateId(), name, items });
+    await Storage.saveMeta('presets', state.presets);
+    $('presetModal').hidden = true;
+    renderSettingsView();
+    renderEntryMedChips();
+    showToast(`定番セット「${name}」を保存しました`);
+  }
+
+  // ---------- MySugr Excel Import Workflow ----------
+  function openImportModal() {
+    state.pendingImport = null;
+    $('importError').hidden = true;
+    $('importPreview').hidden = true;
+    $('confirmImportBtn').disabled = true;
+    $('importFileInput').value = '';
+    $('importModal').hidden = false;
+  }
+
+  async function handleImportFileSelected(file) {
+    if (!file) return;
+    $('importError').hidden = true;
+    $('importPreview').hidden = true;
+    $('confirmImportBtn').disabled = true;
+
+    try {
+      const plan = await Importer.parseImportFile(file, state.records, state.medications);
+      state.pendingImport = plan;
+
+      const dateRange =
+        plan.minDate && plan.maxDate
+          ? `${formatDateSlash(plan.minDate)} 〜 ${formatDateSlash(plan.maxDate)}`
+          : '—';
+
+      $('importSummaryGrid').innerHTML = `
+        <div class="imp-stat">
+          <div class="imp-stat-label">新規取り込み</div>
+          <div class="imp-stat-val" style="color:var(--accent)">${plan.newRecords.length.toLocaleString()}件</div>
+        </div>
+        <div class="imp-stat">
+          <div class="imp-stat-label">重複スキップ</div>
+          <div class="imp-stat-val">${plan.skippedDuplicate.toLocaleString()}件</div>
+        </div>
+        <div class="imp-stat">
+          <div class="imp-stat-label">対象期間</div>
+          <div class="imp-stat-val" style="font-size:13px;line-height:1.4;margin-top:4px;">${dateRange}</div>
+        </div>
+      `;
+
+      const newMeds = plan.discoveredMeds.filter((m) => m.isNew);
+      if (newMeds.length > 0) {
+        $('importMedsBox').hidden = false;
+        $('autoRegisterMedsChk').checked = true;
+        $('discoveredMedsChips').innerHTML = newMeds
+          .map(
+            (m) => `<span class="table-med-pill">💊 ${escapeHtml(m.name)}（標準 ${formatCount(m.defaultCount)}${escapeHtml(m.unit)}・${m.occurrences}回）</span>`
+          )
+          .join('');
+      } else {
+        $('importMedsBox').hidden = true;
+      }
+
+      const sample = plan.newRecords.slice(0, 5);
+      $('importPreviewBody').innerHTML =
+        sample.length === 0
+          ? `<tr><td colspan="5" class="empty-box">新規に取り込むデータはありません（すべて取り込み済みです）</td></tr>`
+          : sample
+              .map((r) => {
+                const timing = Storage.getTimingMeta(r.timing).label;
+                const meds = (r.medications || []).map((m) => `${m.name} ${formatCount(m.count)}${m.unit}`).join('・') || '—';
+                const extra = [...(r.extraTags || []), r.note].filter(Boolean).join(' / ') || '—';
+                return `
+                  <tr>
+                    <td style="white-space:nowrap;">${formatDateTimeShort(r.timestamp)}</td>
+                    <td class="num-col"><strong>${r.glucose}</strong></td>
+                    <td>${escapeHtml(timing)}</td>
+                    <td>${escapeHtml(meds)}</td>
+                    <td>${escapeHtml(extra)}</td>
+                  </tr>
+                `;
+              })
+              .join('');
+
+      $('importPreview').hidden = false;
+      $('confirmImportBtn').disabled = plan.newRecords.length === 0;
+    } catch (err) {
+      $('importError').textContent = err.message || 'ファイルの読み込みに失敗しました。';
+      $('importError').hidden = false;
+    }
+  }
+
+  async function executePendingImport() {
+    const plan = state.pendingImport;
+    if (!plan || plan.newRecords.length === 0) return;
+
+    const btn = $('confirmImportBtn');
+    btn.disabled = true;
+    btn.textContent = '取り込み中...';
+
+    try {
+      // Auto-register newly discovered medications
+      let addedMedsCount = 0;
+      if ($('autoRegisterMedsChk').checked) {
+        for (const dm of plan.discoveredMeds) {
+          if (dm.isNew && !state.medications.some((m) => m.name === dm.name)) {
+            const color = Storage.MED_COLORS[state.medications.length % Storage.MED_COLORS.length];
+            state.medications.push({
+              id: Storage.generateId(),
+              name: dm.name,
+              defaultCount: dm.defaultCount,
+              unit: dm.unit || '錠',
+              color,
+            });
+            addedMedsCount++;
+          }
+        }
+        if (addedMedsCount > 0) {
+          await Storage.saveMeta('medications', state.medications);
+        }
+      }
+
+      // Attach medId links where medication names match master
+      const medNameToId = new Map(state.medications.map((m) => [m.name, m.id]));
+      for (const rec of plan.newRecords) {
+        for (const m of rec.medications || []) {
+          if (!m.medId && medNameToId.has(m.name)) {
+            m.medId = medNameToId.get(m.name);
+          }
+        }
+      }
+
+      await Storage.saveRecordsBatch(plan.newRecords);
+      state.records = state.records.concat(plan.newRecords);
+      state.records.sort((a, b) => b.timestamp - a.timestamp);
+
+      $('importModal').hidden = true;
+      renderEntryMedChips();
+      renderAllAfterDataChange();
+
+      const medMsg = addedMedsCount > 0 ? `（お薬${addedMedsCount}種も自動登録）` : '';
+      showToast(`${plan.newRecords.length.toLocaleString()}件を取り込みました${medMsg}`);
+    } catch (err) {
+      $('importError').textContent = '保存中にエラーが発生しました: ' + err.message;
+      $('importError').hidden = false;
+    } finally {
+      btn.textContent = '取り込む';
+      btn.disabled = false;
+    }
+  }
+
+  // ---------- Export & Backup ----------
+  function downloadBlob(content, filename, mime) {
+    const blob = content instanceof Blob ? content : new Blob([content], { type: mime });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  function formatExportTimestamp(date) {
+    const d = date || new Date();
+    return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}-${pad2(d.getHours())}-${pad2(d.getMinutes())}`;
+  }
+
+  async function exportMySugrXlsx(recordsList) {
+    const list = recordsList || state.records;
+    if (!list || list.length === 0) {
+      showToast('出力する記録がありません');
+      return;
+    }
+    try {
+      const blob = await Exporter.exportMySugrXlsxBlob(list);
+      const filename = `mySugr_エクスポート_${formatExportTimestamp(new Date())}.xlsx`;
+      downloadBlob(blob, filename);
+      showToast(`${list.length.toLocaleString()}件をMySugr形式Excel (.xlsx) で出力しました`);
+    } catch (err) {
+      console.error('XLSX export failed:', err);
+      showToast('Excel出力に失敗しました: ' + (err.message || err));
+    }
+  }
+
+  function exportFilteredCsv() {
+    const list = getFilteredTableRecords();
+    if (list.length === 0) {
+      showToast('出力する記録がありません');
+      return;
+    }
+    const csv = Storage.recordsToCSV(list);
+    const stamp = toDateInputValue(new Date());
+    downloadBlob(csv, `血糖ログ_${stamp}.csv`, 'text/csv;charset=utf-8');
+    showToast(`${list.length.toLocaleString()}件をCSV出力しました`);
+  }
+
+  function exportJsonBackup() {
+    const payload = {
+      version: 1,
+      exportedAt: new Date().toISOString(),
+      records: state.records,
+      medications: state.medications,
+      presets: state.presets,
+      settings: state.settings,
+    };
+    const stamp = toDateInputValue(new Date());
+    downloadBlob(JSON.stringify(payload, null, 2), `血糖ログ_バックアップ_${stamp}.json`, 'application/json');
+    showToast('バックアップファイルを保存しました');
+  }
+
+  async function handleJsonRestore(file) {
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const data = JSON.parse(text);
+      if (!Array.isArray(data.records)) {
+        throw new Error('バックアップファイルの形式が正しくありません。');
+      }
+      if (!confirm(`現在のデータを上書きして ${data.records.length.toLocaleString()}件の記録を復元しますか？`)) {
+        return;
+      }
+      await Storage.replaceAllData(data);
+      const reloaded = await Storage.loadAll();
+      state.records = reloaded.records;
+      state.medications = reloaded.medications;
+      state.presets = reloaded.presets;
+      state.settings = reloaded.settings;
+      renderEntryMedChips();
+      renderAllAfterDataChange();
+      showToast(`${state.records.length.toLocaleString()}件のデータを復元しました`);
+    } catch (err) {
+      showToast('復元に失敗しました: ' + err.message);
+    }
+  }
+
+  // ---------- Refresh current view ----------
+  function renderAllAfterDataChange() {
+    renderHomeSummary();
+    if (state.view === 'home') {
+      requestAnimationFrame(() => renderHomeChart());
+    } else if (state.view === 'charts') {
+      renderAnalytics();
+    } else if (state.view === 'table') {
+      renderTable();
+    } else if (state.view === 'settings') {
+      renderSettingsView();
+    }
+  }
+
+  // ---------- Event Binding ----------
+  function bindEvents() {
+    // View navigation
+    document.querySelectorAll('[data-view]').forEach((btn) => {
+      btn.addEventListener('click', () => switchView(btn.dataset.view));
+    });
+    document.querySelectorAll('[data-goto]').forEach((btn) => {
+      btn.addEventListener('click', () => switchView(btn.dataset.goto));
+    });
+    $('headerHba1cPill').addEventListener('click', () => switchView('charts'));
+
+    // Quick Entry form
+    $('setNowBtn').addEventListener('click', () => {
+      state.entryTimingManual = false;
+      setEntryToNow();
+    });
+    $('entryTime').addEventListener('change', () => {
+      if (!state.entryTimingManual) {
+        const hh = parseInt(($('entryTime').value || '0').split(':')[0], 10);
+        if (isFinite(hh)) {
+          state.entryTiming = suggestTimingByHour(hh);
+          renderEntryTimingChips();
+        }
+      }
+    });
+    $('entryGlucose').addEventListener('input', updateLiveGlucoseStatus);
+    $('quickEntryForm').addEventListener('submit', handleQuickEntrySubmit);
+
+    // Timing chips
+    $('entryTimingChips').addEventListener('click', (ev) => {
+      const btn = ev.target.closest('[data-timing]');
+      if (!btn) return;
+      state.entryTiming = btn.dataset.timing;
+      state.entryTimingManual = true;
+      renderEntryTimingChips();
+    });
+
+    // Entry Medication chips & steppers
+    $('entryMedChips').addEventListener('click', (ev) => {
+      const btn = ev.target.closest('[data-action]');
+      if (!btn) return;
+      const action = btn.dataset.action;
+      const medId = btn.dataset.medId;
+      const med = state.medications.find((m) => m.id === medId);
+      if (!med) return;
+
+      if (action === 'toggle-med') {
+        if (state.entrySelectedMeds.has(medId)) {
+          state.entrySelectedMeds.delete(medId);
+        } else {
+          state.entrySelectedMeds.set(medId, {
+            medId: med.id,
+            name: med.name,
+            count: med.defaultCount || 1,
+            unit: med.unit || '錠',
+          });
+        }
+        renderEntryMedChips();
+      } else if (action === 'inc-med') {
+        const sel = state.entrySelectedMeds.get(medId);
+        if (sel) {
+          const step = sel.count < 1 ? 0.5 : (Number.isInteger(sel.count) ? 1 : 0.5);
+          sel.count = Math.min(20, Math.round((sel.count + step) * 100) / 100);
+          renderEntryMedChips();
+        }
+      } else if (action === 'dec-med') {
+        const sel = state.entrySelectedMeds.get(medId);
+        if (sel) {
+          const step = sel.count <= 1 ? 0.5 : (Number.isInteger(sel.count) ? 1 : 0.5);
+          const next = Math.round((sel.count - step) * 100) / 100;
+          if (next <= 0) state.entrySelectedMeds.delete(medId);
+          else sel.count = next;
+          renderEntryMedChips();
+        }
+      }
+    });
+
+    // Medication Preset buttons on entry form
+    $('entryPresetRow').addEventListener('click', (ev) => {
+      const btn = ev.target.closest('[data-preset-id]');
+      if (!btn) return;
+      applyMedicationPreset(btn.dataset.presetId);
+    });
+
+    $('quickAddMedBtn').addEventListener('click', () => switchView('settings'));
+
+    // Entry Extra Tags
+    $('entryExtraTags').addEventListener('click', (ev) => {
+      const btn = ev.target.closest('[data-extra-tag]');
+      if (!btn) return;
+      const tag = btn.dataset.extraTag;
+      if (state.entryExtraTags.has(tag)) state.entryExtraTags.delete(tag);
+      else state.entryExtraTags.add(tag);
+      renderEntryExtraTags();
+    });
+
+    // Home chart period switcher
+    $('homeChartPeriod').addEventListener('click', (ev) => {
+      const btn = ev.target.closest('[data-days]');
+      if (!btn) return;
+      state.homeChartDays = Number(btn.dataset.days);
+      $('homeChartPeriod').querySelectorAll('.seg-btn').forEach((b) => b.classList.toggle('active', b === btn));
+      renderHomeChart();
+    });
+
+    // Recent list & Table edit click delegation
+    $('homeRecentList').addEventListener('click', (ev) => {
+      const item = ev.target.closest('[data-edit-id]');
+      if (item) openEditModal(item.dataset.editId);
+    });
+    $('recordsTableBody').addEventListener('click', (ev) => {
+      const btn = ev.target.closest('[data-edit-id]');
+      if (btn) openEditModal(btn.dataset.editId);
+    });
+
+    // Analytics filters
+    $('analyticsPeriodSeg').addEventListener('click', (ev) => {
+      const btn = ev.target.closest('[data-days]');
+      if (!btn) return;
+      state.analyticsDays = btn.dataset.days === 'all' ? 'all' : Number(btn.dataset.days);
+      $('analyticsPeriodSeg').querySelectorAll('.seg-btn').forEach((b) => b.classList.toggle('active', b === btn));
+      renderAnalytics();
+    });
+    $('analyticsTimingFilter').addEventListener('change', (ev) => {
+      state.analyticsTiming = ev.target.value;
+      renderAnalytics();
+    });
+    $('hba1cWindowSeg').addEventListener('click', (ev) => {
+      const btn = ev.target.closest('[data-w]');
+      if (!btn) return;
+      state.hba1cDetailWindow = Number(btn.dataset.w);
+      $('hba1cWindowSeg').querySelectorAll('.seg-btn').forEach((b) => b.classList.toggle('active', b === btn));
+      const detail = Analytics.computeHbA1c(state.records, state.settings, state.hba1cDetailWindow);
+      $('analyticsHba1cDetail').innerHTML = renderHbA1cHtml(detail, true);
+    });
+
+    // Table filters
+    $('tableSearch').addEventListener('input', (ev) => {
+      state.tableSearch = ev.target.value;
+      state.tablePage = 1;
+      renderTable();
+    });
+    $('tablePeriodFilter').addEventListener('change', (ev) => {
+      state.tablePeriod = ev.target.value;
+      state.tablePage = 1;
+      renderTable();
+    });
+    $('tableTimingFilter').addEventListener('change', (ev) => {
+      state.tableTiming = ev.target.value;
+      state.tablePage = 1;
+      renderTable();
+    });
+    $('tableZoneFilter').addEventListener('change', (ev) => {
+      state.tableZone = ev.target.value;
+      state.tablePage = 1;
+      renderTable();
+    });
+    $('tableMedFilter').addEventListener('change', (ev) => {
+      state.tableMed = ev.target.value;
+      state.tablePage = 1;
+      renderTable();
+    });
+    $('tableSortSelect').addEventListener('change', (ev) => {
+      state.tableSort = ev.target.value;
+      state.tablePage = 1;
+      renderTable();
+    });
+    $('exportXlsxBtn').addEventListener('click', () => exportMySugrXlsx(getFilteredTableRecords()));
+    $('exportCsvBtn').addEventListener('click', exportFilteredCsv);
+
+    // Settings & Medication manager
+    $('addMedForm').addEventListener('submit', handleAddMedication);
+    $('medMasterList').addEventListener('click', async (ev) => {
+      const delBtn = ev.target.closest('[data-med-del]');
+      if (delBtn) {
+        const id = delBtn.dataset.medDel;
+        state.medications = state.medications.filter((m) => m.id !== id);
+        await Storage.saveMeta('medications', state.medications);
+        renderSettingsView();
+        renderEntryMedChips();
+        showToast('お薬を削除しました');
+        return;
+      }
+      const moveBtn = ev.target.closest('[data-med-move]');
+      if (moveBtn) {
+        const idx = Number(moveBtn.dataset.idx);
+        const dir = moveBtn.dataset.medMove === 'up' ? -1 : 1;
+        const nextIdx = idx + dir;
+        if (nextIdx >= 0 && nextIdx < state.medications.length) {
+          const tmp = state.medications[idx];
+          state.medications[idx] = state.medications[nextIdx];
+          state.medications[nextIdx] = tmp;
+          await Storage.saveMeta('medications', state.medications);
+          renderSettingsView();
+          renderEntryMedChips();
+        }
+      }
+    });
+
+    $('openPresetModalBtn').addEventListener('click', openPresetModal);
+    $('presetForm').addEventListener('submit', handleSavePreset);
+    $('presetMasterList').addEventListener('click', async (ev) => {
+      const delBtn = ev.target.closest('[data-preset-del]');
+      if (!delBtn) return;
+      state.presets = state.presets.filter((p) => p.id !== delBtn.dataset.presetDel);
+      await Storage.saveMeta('presets', state.presets);
+      renderSettingsView();
+      renderEntryMedChips();
+      showToast('セットを削除しました');
+    });
+
+    $('settingsForm').addEventListener('submit', async (ev) => {
+      ev.preventDefault();
+      const low = Number($('setLow').value);
+      const high = Number($('setHigh').value);
+      const veryHigh = Number($('setVeryHigh').value);
+      if (!(low < high && high <= veryHigh)) {
+        showToast('低血糖 < 目標上限 <= 高めライン になるよう設定してください');
+        return;
+      }
+      state.settings = {
+        ...state.settings,
+        lowThreshold: low,
+        highThreshold: high,
+        veryHighThreshold: veryHigh,
+        hba1cAnchor: $('setHba1cAnchor').value,
+      };
+      await Storage.saveMeta('settings', state.settings);
+      updateLiveGlucoseStatus();
+      renderAllAfterDataChange();
+      showToast('設定を保存しました');
+    });
+
+    // Data management
+    $('openImportBtn').addEventListener('click', openImportModal);
+    $('settingsImportBtn').addEventListener('click', openImportModal);
+    $('settingsExportXlsxBtn').addEventListener('click', () => exportMySugrXlsx(state.records));
+    $('backupJsonBtn').addEventListener('click', exportJsonBackup);
+    $('restoreJsonInput').addEventListener('change', (ev) => {
+      handleJsonRestore(ev.target.files[0]);
+      ev.target.value = '';
+    });
+    $('clearAllDataBtn').addEventListener('click', async () => {
+      if (state.records.length === 0) return;
+      if (!confirm(`全${state.records.length.toLocaleString()}件の血糖値記録を削除します。よろしいですか？（お薬リストは残ります）`)) return;
+      await Storage.clearAllRecords();
+      state.records = [];
+      renderAllAfterDataChange();
+      showToast('すべての記録を削除しました');
+    });
+
+    // Import modal dropzone & file picker
+    const dropzone = $('importDropzone');
+    const fileInput = $('importFileInput');
+    $('importPickBtn').addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      fileInput.click();
+    });
+    dropzone.addEventListener('click', () => fileInput.click());
+    dropzone.addEventListener('dragover', (ev) => {
+      ev.preventDefault();
+      dropzone.classList.add('dragover');
+    });
+    dropzone.addEventListener('dragleave', () => dropzone.classList.remove('dragover'));
+    dropzone.addEventListener('drop', (ev) => {
+      ev.preventDefault();
+      dropzone.classList.remove('dragover');
+      if (ev.dataTransfer.files && ev.dataTransfer.files[0]) {
+        handleImportFileSelected(ev.dataTransfer.files[0]);
+      }
+    });
+    fileInput.addEventListener('change', (ev) => {
+      if (ev.target.files && ev.target.files[0]) {
+        handleImportFileSelected(ev.target.files[0]);
+      }
+    });
+    $('confirmImportBtn').addEventListener('click', executePendingImport);
+
+    // Edit modal events
+    $('editRecordForm').addEventListener('submit', handleEditSave);
+    $('editDeleteBtn').addEventListener('click', handleEditDelete);
+    $('editMedChips').addEventListener('click', (ev) => {
+      const btn = ev.target.closest('[data-edit-med-action]');
+      if (!btn) return;
+      const action = btn.dataset.editMedAction;
+      const medId = btn.dataset.medId;
+      const master = state.medications.find((m) => m.id === medId);
+
+      if (action === 'toggle') {
+        if (state.editSelectedMeds.has(medId)) {
+          state.editSelectedMeds.delete(medId);
+        } else if (master) {
+          state.editSelectedMeds.set(medId, {
+            medId: master.id,
+            name: master.name,
+            count: master.defaultCount || 1,
+            unit: master.unit || '錠',
+          });
+        }
+        renderEditMedChips();
+      } else if (action === 'inc') {
+        const sel = state.editSelectedMeds.get(medId);
+        if (sel) {
+          sel.count = Math.min(20, Math.round((sel.count + (sel.count < 1 ? 0.5 : 1)) * 100) / 100);
+          renderEditMedChips();
+        }
+      } else if (action === 'dec') {
+        const sel = state.editSelectedMeds.get(medId);
+        if (sel) {
+          const next = Math.round((sel.count - (sel.count <= 1 ? 0.5 : 1)) * 100) / 100;
+          if (next <= 0) state.editSelectedMeds.delete(medId);
+          else sel.count = next;
+          renderEditMedChips();
+        }
+      }
+    });
+    $('editExtraTags').addEventListener('click', (ev) => {
+      const btn = ev.target.closest('[data-edit-extra-tag]');
+      if (!btn) return;
+      const tag = btn.dataset.editExtraTag;
+      if (state.editExtraTags.has(tag)) state.editExtraTags.delete(tag);
+      else state.editExtraTags.add(tag);
+      renderEditExtraTags();
+    });
+
+    // Close modals
+    document.querySelectorAll('[data-close-modal]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        $(btn.dataset.closeModal).hidden = true;
+      });
+    });
+    document.querySelectorAll('.modal-backdrop').forEach((backdrop) => {
+      backdrop.addEventListener('click', (ev) => {
+        if (ev.target === backdrop) backdrop.hidden = true;
+      });
+    });
+    document.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Escape') {
+        document.querySelectorAll('.modal-backdrop').forEach((m) => (m.hidden = true));
+      }
+    });
+
+    // Redraw responsive canvases on window resize
+    let resizeTimer = null;
+    window.addEventListener('resize', () => {
+      clearTimeout(resizeTimer);
+      resizeTimer = setTimeout(() => {
+        if (state.view === 'home') renderHomeChart();
+        else if (state.view === 'charts') renderAnalytics();
+      }, 120);
+    });
+  }
+
+  // ---------- Init ----------
+  async function init() {
+    const loaded = await Storage.loadAll();
+    state.records = loaded.records;
+    state.medications = loaded.medications;
+    state.presets = loaded.presets;
+    state.settings = loaded.settings;
+
+    bindEvents();
+    setEntryToNow();
+    updateLiveGlucoseStatus();
+    renderEntryTimingChips();
+    renderEntryMedChips();
+    renderEntryExtraTags();
+    renderHomeSummary();
+    requestAnimationFrame(() => renderHomeChart());
+
+    // Register Service Worker when served over HTTP(S) for PWA offline installability
+    if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1')) {
+      navigator.serviceWorker.register('./sw.js').catch(() => {});
+    }
+  }
+
+  document.addEventListener('DOMContentLoaded', init);
+})();

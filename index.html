@@ -1,0 +1,631 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="theme-color" content="#0F766E">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="血糖ログ">
+  <meta name="description" content="入力優先の血糖値・服薬記録アプリ。グラフ・一覧表・推定HbA1c計算・MySugr Excel取り込み対応。">
+  <title>血糖ログ — 血糖値・服薬記録アプリ</title>
+  <link rel="manifest" href="manifest.json">
+  <link rel="icon" type="image/png" sizes="192x192" href="assets/icon-192.png">
+  <link rel="apple-touch-icon" href="assets/icon-192.png">
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Header -->
+    <header class="app-header">
+      <div class="header-inner">
+        <div class="brand">
+          <div class="brand-mark" aria-hidden="true">
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none">
+              <path d="M12 2.5C12 2.5 5.5 10 5.5 14.8C5.5 18.5 8.4 21.5 12 21.5C15.6 21.5 18.5 18.5 18.5 14.8C18.5 10 12 2.5 12 2.5Z" fill="currentColor" opacity="0.18"/>
+              <path d="M12 2.5C12 2.5 5.5 10 5.5 14.8C5.5 18.5 8.4 21.5 12 21.5C15.6 21.5 18.5 18.5 18.5 14.8C18.5 10 12 2.5 12 2.5Z" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/>
+              <path d="M8.5 15.2H10.5L11.6 12.6L13 17L14.2 14.6H15.8" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+          </div>
+          <div>
+            <h1 class="brand-title">血糖ログ</h1>
+          </div>
+        </div>
+
+        <nav class="desktop-nav" aria-label="メインナビゲーション">
+          <button type="button" class="nav-btn active" data-view="home">記録</button>
+          <button type="button" class="nav-btn" data-view="charts">グラフ分析</button>
+          <button type="button" class="nav-btn" data-view="table">記録一覧</button>
+          <button type="button" class="nav-btn" data-view="settings">薬・設定</button>
+        </nav>
+
+        <div class="header-actions">
+          <button type="button" class="hba1c-pill" id="headerHba1cPill" title="推定HbA1cの詳細を見る">
+            <span class="pill-label">推定HbA1c</span>
+            <strong class="pill-val" id="headerHba1cVal">--</strong>
+          </button>
+          <button type="button" class="btn btn-outline btn-sm" id="openImportBtn">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+            <span><span class="hide-xs">MySugr</span>取込</span>
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <!-- Main Views Container -->
+    <main class="app-main">
+      <!-- ==================== VIEW 1: HOME (INPUT-FIRST) ==================== -->
+      <section class="view-section active" id="view-home" aria-label="クイック記録">
+        <div class="home-grid">
+          <!-- LEFT / TOP: Primary Quick Entry Card -->
+          <div class="entry-column">
+            <form class="card entry-card" id="quickEntryForm" autocomplete="off">
+              <div class="entry-card-head">
+                <h2 class="card-title">血糖値を記録</h2>
+                <div class="datetime-inline">
+                  <input type="date" id="entryDate" class="dt-input" aria-label="日付" required>
+                  <input type="time" id="entryTime" class="dt-input" aria-label="時刻" required>
+                  <button type="button" class="btn-ghost-xs" id="setNowBtn" title="現在時刻に戻す">今</button>
+                </div>
+              </div>
+
+              <!-- Compact Horizontal Glucose Input -->
+              <div class="glucose-input-wrap" id="glucoseInputWrap">
+                <div class="glucose-field">
+                  <input
+                    type="number"
+                    id="entryGlucose"
+                    class="glucose-input"
+                    inputmode="numeric"
+                    pattern="[0-9]*"
+                    min="20"
+                    max="600"
+                    step="1"
+                    placeholder="---"
+                    aria-label="血糖値 (mg/dL)"
+                    required
+                  >
+                  <span class="glucose-unit">mg/dL</span>
+                </div>
+                <div class="glucose-live-status" id="glucoseLiveStatus">
+                  <span class="status-dot"></span>
+                  <span class="status-text">数値を入力</span>
+                </div>
+              </div>
+
+              <!-- Timing Chips (1-tap, auto-suggested) -->
+              <div class="field-group">
+                <div class="field-label-row">
+                  <span class="field-label">タイミング</span>
+                  <span class="field-hint" id="timingAutoHint">時刻から自動選択中</span>
+                </div>
+                <div class="chip-grid timing-grid" id="entryTimingChips" role="radiogroup" aria-label="測定タイミング"></div>
+              </div>
+
+              <!-- Medications (1-tap pre-registered chips) -->
+              <div class="field-group">
+                <div class="field-label-row">
+                  <span class="field-label">お薬（タップで選択）</span>
+                  <button type="button" class="link-btn" id="quickAddMedBtn">+ 薬を登録・編集</button>
+                </div>
+                <div class="preset-row" id="entryPresetRow" hidden></div>
+                <div class="med-chip-list" id="entryMedChips"></div>
+              </div>
+
+              <!-- Optional Extra Tags + Memo (Collapsed by default so Save button fits on 1 screen) -->
+              <details class="extras-disclosure" id="entryExtrasDisclosure">
+                <summary class="extras-summary" id="entryExtrasSummary">
+                  <span>＋ メモ・追加タグ（任意）</span>
+                </summary>
+                <div class="compact-extras">
+                  <div class="extra-tag-row" id="entryExtraTags"></div>
+                  <input type="text" id="entryNote" class="text-input" placeholder="メモ（食事・体調など／任意）" maxlength="200">
+                </div>
+              </details>
+
+              <button type="submit" class="btn btn-primary btn-lg btn-block" id="saveEntryBtn">
+                <span>記録を保存</span>
+              </button>
+            </form>
+          </div>
+
+          <!-- RIGHT / BOTTOM: Overview, Estimated HbA1c, Mini Trend & Recent Records -->
+          <div class="summary-column">
+            <!-- Estimated HbA1c Card -->
+            <div class="card hba1c-card" id="homeHba1cCard">
+              <div class="card-head-between">
+                <div>
+                  <h2 class="card-title">推定 HbA1c</h2>
+                  <p class="card-sub" id="homeHba1cRange">直近90日間の血糖値から算出</p>
+                </div>
+                <span class="badge" id="homeHba1cConfidence">計測中</span>
+              </div>
+              <div id="homeHba1cBody"></div>
+            </div>
+
+            <!-- Compact Trend Chart Card -->
+            <div class="card">
+              <div class="card-head-between">
+                <div>
+                  <h2 class="card-title">最近の推移</h2>
+                  <p class="card-sub" id="homeChartSub">直近14日間</p>
+                </div>
+                <div class="mini-actions">
+                  <div class="seg-control seg-sm" id="homeChartPeriod">
+                    <button type="button" class="seg-btn" data-days="7">7日</button>
+                    <button type="button" class="seg-btn active" data-days="14">14日</button>
+                    <button type="button" class="seg-btn" data-days="30">30日</button>
+                  </div>
+                  <button type="button" class="link-btn" data-goto="charts">詳しく →</button>
+                </div>
+              </div>
+              <div class="chart-box chart-box-sm">
+                <canvas id="homeTrendCanvas"></canvas>
+              </div>
+            </div>
+
+            <!-- Recent Records Card -->
+            <div class="card">
+              <div class="card-head-between">
+                <div>
+                  <h2 class="card-title">最近の記録</h2>
+                  <p class="card-sub" id="homeRecentSub">直近の測定履歴</p>
+                </div>
+                <button type="button" class="link-btn" data-goto="table">すべて見る →</button>
+              </div>
+              <div class="recent-list" id="homeRecentList"></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== VIEW 2: CHARTS & ANALYTICS ==================== -->
+      <section class="view-section" id="view-charts" aria-label="グラフ分析">
+        <div class="toolbar-card card">
+          <div class="toolbar-row">
+            <div class="toolbar-group">
+              <span class="toolbar-label">表示期間</span>
+              <div class="seg-control" id="analyticsPeriodSeg">
+                <button type="button" class="seg-btn" data-days="7">7日</button>
+                <button type="button" class="seg-btn" data-days="14">14日</button>
+                <button type="button" class="seg-btn active" data-days="30">30日</button>
+                <button type="button" class="seg-btn" data-days="90">90日</button>
+                <button type="button" class="seg-btn" data-days="all">全期間</button>
+              </div>
+            </div>
+            <div class="toolbar-group">
+              <span class="toolbar-label">タイミング</span>
+              <select id="analyticsTimingFilter" class="select-input">
+                <option value="all">すべて</option>
+                <option value="before">食前のみ</option>
+                <option value="after">食後のみ</option>
+                <option value="breakfast_before">朝食前</option>
+                <option value="breakfast_after">朝食後</option>
+                <option value="lunch_before">昼食前</option>
+                <option value="lunch_after">昼食後</option>
+                <option value="dinner_before">夕食前</option>
+                <option value="dinner_after">夕食後</option>
+                <option value="bedtime">就寝</option>
+              </select>
+            </div>
+          </div>
+        </div>
+
+        <!-- KPI Strip -->
+        <div class="kpi-grid" id="analyticsKpiGrid"></div>
+
+        <!-- TIR Visual Bar -->
+        <div class="card">
+          <div class="card-head-between">
+            <h2 class="card-title">目標範囲内の割合（TIR）</h2>
+            <span class="card-sub" id="tirRangeLabel">目標: 70〜140 mg/dL</span>
+          </div>
+          <div class="tir-bar-wrap" id="tirBarWrap"></div>
+        </div>
+
+        <!-- Main Trend Chart -->
+        <div class="card">
+          <div class="card-head-between">
+            <div>
+              <h2 class="card-title">血糖値の推移グラフ</h2>
+              <p class="card-sub" id="mainChartCaption">点に触れると詳細を表示します（太線は移動平均）</p>
+            </div>
+            <div class="legend-inline">
+              <span class="leg-item"><i class="leg-dot" style="background:#DC2626"></i>低血糖</span>
+              <span class="leg-item"><i class="leg-dot" style="background:#0F766E"></i>目標内</span>
+              <span class="leg-item"><i class="leg-dot" style="background:#D97706"></i>やや高め</span>
+              <span class="leg-item"><i class="leg-dot" style="background:#EA580C"></i>高め</span>
+            </div>
+          </div>
+          <div class="chart-box chart-box-lg">
+            <canvas id="mainTrendCanvas"></canvas>
+          </div>
+        </div>
+
+        <!-- Two Column Secondary Charts -->
+        <div class="analytics-two-col">
+          <!-- Time of Day Distribution -->
+          <div class="card">
+            <div class="card-head-between">
+              <div>
+                <h2 class="card-title">時間帯別パターン（0:00〜24:00）</h2>
+                <p class="card-sub">朝・昼・夕・就寝の傾向と時間帯平均ライン</p>
+              </div>
+            </div>
+            <div class="chart-box chart-box-md">
+              <canvas id="timeOfDayCanvas"></canvas>
+            </div>
+          </div>
+
+          <!-- Timing Breakdown -->
+          <div class="card">
+            <div class="card-head-between">
+              <div>
+                <h2 class="card-title">タイミング別の平均血糖値</h2>
+                <p class="card-sub">平均・最小〜最大・測定回数</p>
+              </div>
+            </div>
+            <div class="timing-breakdown" id="timingBreakdownList"></div>
+          </div>
+        </div>
+
+        <!-- Monthly HbA1c & Average Chart + Detailed HbA1c Info -->
+        <div class="analytics-two-col">
+          <div class="card">
+            <div class="card-head-between">
+              <div>
+                <h2 class="card-title">月別の平均血糖値・推定HbA1c推移</h2>
+                <p class="card-sub">直近12ヶ月（棒：平均血糖値、上部数値：推定HbA1c）</p>
+              </div>
+            </div>
+            <div class="chart-box chart-box-md">
+              <canvas id="monthlyCanvas"></canvas>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head-between">
+              <div>
+                <h2 class="card-title">推定HbA1c 詳細レポート</h2>
+                <p class="card-sub">ADAG式・GMI指標による参考値</p>
+              </div>
+              <div class="seg-control seg-sm" id="hba1cWindowSeg">
+                <button type="button" class="seg-btn" data-w="14">14日</button>
+                <button type="button" class="seg-btn" data-w="30">30日</button>
+                <button type="button" class="seg-btn active" data-w="90">90日</button>
+              </div>
+            </div>
+            <div id="analyticsHba1cDetail"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== VIEW 3: RECORDS TABLE ==================== -->
+      <section class="view-section" id="view-table" aria-label="記録一覧表">
+        <div class="card toolbar-card">
+          <div class="table-filters">
+            <input type="search" id="tableSearch" class="text-input search-input" placeholder="メモ・薬名・タグで検索...">
+            <select id="tablePeriodFilter" class="select-input">
+              <option value="all">全期間</option>
+              <option value="7">直近7日</option>
+              <option value="30">直近30日</option>
+              <option value="90">直近90日</option>
+            </select>
+            <select id="tableTimingFilter" class="select-input">
+              <option value="all">タイミング：すべて</option>
+              <option value="breakfast_before">朝食前</option>
+              <option value="breakfast_after">朝食後</option>
+              <option value="lunch_before">昼食前</option>
+              <option value="lunch_after">昼食後</option>
+              <option value="dinner_before">夕食前</option>
+              <option value="dinner_after">夕食後</option>
+              <option value="bedtime">就寝</option>
+              <option value="snack">軽食</option>
+              <option value="other">その他</option>
+            </select>
+            <select id="tableZoneFilter" class="select-input">
+              <option value="all">範囲：すべて</option>
+              <option value="low">低血糖</option>
+              <option value="normal">目標範囲内</option>
+              <option value="elevated">やや高め</option>
+              <option value="high">高め</option>
+            </select>
+            <select id="tableMedFilter" class="select-input">
+              <option value="all">服薬：すべて</option>
+              <option value="with_meds">服薬ありのみ</option>
+            </select>
+            <button type="button" class="btn btn-primary btn-sm" id="exportXlsxBtn">Excel出力 (MySugr形式)</button>
+            <button type="button" class="btn btn-outline btn-sm" id="exportCsvBtn">CSV出力</button>
+          </div>
+          <div class="table-meta-bar">
+            <span id="tableCountInfo">0件</span>
+            <div class="sort-inline">
+              <label for="tableSortSelect">並び順:</label>
+              <select id="tableSortSelect" class="select-input select-sm">
+                <option value="date_desc">新しい順</option>
+                <option value="date_asc">古い順</option>
+                <option value="glucose_desc">血糖値が高い順</option>
+                <option value="glucose_asc">血糖値が低い順</option>
+              </select>
+            </div>
+          </div>
+        </div>
+
+        <div class="card table-card">
+          <div class="table-scroll">
+            <table class="records-table" id="recordsTable">
+              <thead>
+                <tr>
+                  <th>日時</th>
+                  <th class="num-col">血糖値</th>
+                  <th>タイミング</th>
+                  <th>お薬</th>
+                  <th>メモ・タグ</th>
+                  <th class="act-col">操作</th>
+                </tr>
+              </thead>
+              <tbody id="recordsTableBody"></tbody>
+            </table>
+          </div>
+          <div class="pagination-bar" id="tablePagination"></div>
+        </div>
+      </section>
+
+      <!-- ==================== VIEW 4: MEDICATIONS & SETTINGS ==================== -->
+      <section class="view-section" id="view-settings" aria-label="薬の管理と設定">
+        <div class="settings-grid">
+          <!-- Medication Master -->
+          <div class="card">
+            <div class="card-head-between">
+              <div>
+                <h2 class="card-title">お薬の事前登録</h2>
+                <p class="card-sub">登録した薬は入力画面でタップするだけで記録できます</p>
+              </div>
+            </div>
+
+            <form class="med-add-form" id="addMedForm">
+              <div class="med-form-row">
+                <input type="text" id="newMedName" class="text-input" placeholder="薬の名前（例：グリクサンビ）" required maxlength="40">
+                <div class="med-count-unit">
+                  <input type="number" id="newMedCount" class="text-input num-input" value="1" min="0.25" max="20" step="0.25" required aria-label="標準の数">
+                  <select id="newMedUnit" class="select-input" aria-label="単位">
+                    <option value="錠">錠</option>
+                    <option value="包">包</option>
+                    <option value="カプセル">カプセル</option>
+                    <option value="粒">粒</option>
+                    <option value="回">回</option>
+                  </select>
+                </div>
+                <button type="submit" class="btn btn-primary">追加</button>
+              </div>
+            </form>
+
+            <div class="med-master-list" id="medMasterList"></div>
+
+            <!-- Medication Preset Sets -->
+            <div class="sub-section">
+              <div class="card-head-between">
+                <div>
+                  <h3 class="sub-title">定番セット（まとめて1タップ）</h3>
+                  <p class="card-sub">例：「朝の薬」を押すと複数の薬を一度に選択できます</p>
+                </div>
+                <button type="button" class="btn btn-outline btn-sm" id="openPresetModalBtn">+ セット作成</button>
+              </div>
+              <div class="preset-master-list" id="presetMasterList"></div>
+            </div>
+          </div>
+
+          <!-- Target Ranges & Data Management -->
+          <div class="settings-right-col">
+            <div class="card">
+              <h2 class="card-title">目標血糖値・HbA1c設定</h2>
+              <p class="card-sub">グラフの目標帯や色分けの基準を調整できます</p>
+              <form class="settings-form" id="settingsForm">
+                <div class="setting-row">
+                  <label for="setLow">低血糖ライン (mg/dL 未満)</label>
+                  <input type="number" id="setLow" class="text-input num-input" min="40" max="100" step="5">
+                </div>
+                <div class="setting-row">
+                  <label for="setHigh">目標範囲の上限 (mg/dL 以下)</label>
+                  <input type="number" id="setHigh" class="text-input num-input" min="100" max="220" step="5">
+                </div>
+                <div class="setting-row">
+                  <label for="setVeryHigh">高めライン (mg/dL 超)</label>
+                  <input type="number" id="setVeryHigh" class="text-input num-input" min="140" max="300" step="5">
+                </div>
+                <div class="setting-row">
+                  <label for="setHba1cAnchor">推定HbA1cの算出基準日</label>
+                  <select id="setHba1cAnchor" class="select-input">
+                    <option value="latest">最新の記録日から遡る（推奨）</option>
+                    <option value="today">今日の日付から遡る</option>
+                  </select>
+                </div>
+                <button type="submit" class="btn btn-primary btn-sm">設定を保存</button>
+              </form>
+            </div>
+
+            <div class="card">
+              <h2 class="card-title">MySugr取り込み・バックアップ</h2>
+              <p class="card-sub">データはすべてこの端末のブラウザ内に保存されます</p>
+              <div class="data-actions-list">
+                <button type="button" class="btn btn-primary" id="settingsImportBtn">MySugr Excel (.xlsx / .csv) を取り込む</button>
+                <button type="button" class="btn btn-outline" id="settingsExportXlsxBtn">MySugr形式でExcel (.xlsx) 出力</button>
+                <div class="data-actions-row">
+                  <button type="button" class="btn btn-outline" id="backupJsonBtn">JSONバックアップ保存</button>
+                  <label class="btn btn-outline file-label-btn">
+                    <span>JSONから復元</span>
+                    <input type="file" id="restoreJsonInput" accept=".json" hidden>
+                  </label>
+                </div>
+                <button type="button" class="btn btn-danger-ghost btn-sm" id="clearAllDataBtn">すべての記録を削除</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <!-- Mobile Bottom Navigation -->
+    <nav class="mobile-nav" aria-label="モバイルナビゲーション">
+      <button type="button" class="mob-nav-btn active" data-view="home">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><line x1="12" y1="8" x2="12" y2="16"/><line x1="8" y1="12" x2="16" y2="12"/></svg>
+        <span>記録</span>
+      </button>
+      <button type="button" class="mob-nav-btn" data-view="charts">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+        <span>グラフ</span>
+      </button>
+      <button type="button" class="mob-nav-btn" data-view="table">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="3" y1="10" x2="21" y2="10"/><line x1="9" y1="10" x2="9" y2="20"/></svg>
+        <span>一覧表</span>
+      </button>
+      <button type="button" class="mob-nav-btn" data-view="settings">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.5 20.5 19 12a4.95 4.95 0 1 0-7-7L3.5 13.5a4.95 4.95 0 1 0 7 7Z"/><line x1="8.5" y1="8.5" x2="15.5" y2="15.5"/></svg>
+        <span>薬・設定</span>
+      </button>
+    </nav>
+  </div>
+
+  <!-- ==================== MODAL: MYSUGR EXCEL IMPORT ==================== -->
+  <div class="modal-backdrop" id="importModal" hidden>
+    <div class="modal-dialog modal-lg" role="dialog" aria-modal="true" aria-labelledby="importModalTitle">
+      <div class="modal-head">
+        <h2 class="modal-title" id="importModalTitle">MySugr Excelファイルの取り込み</h2>
+        <button type="button" class="icon-close" data-close-modal="importModal" aria-label="閉じる">×</button>
+      </div>
+      <div class="modal-body">
+        <div class="dropzone" id="importDropzone">
+          <input type="file" id="importFileInput" accept=".xlsx,.csv" hidden>
+          <div class="dropzone-icon" aria-hidden="true">
+            <svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="12" y1="18" x2="12" y2="12"/><polyline points="9 15 12 12 15 15"/></svg>
+          </div>
+          <p class="dropzone-title">ここにMySugrのExcel (.xlsx) またはCSVをドロップ</p>
+          <p class="dropzone-sub">またはクリックしてファイルを選択（重複記録は自動でスキップされます）</p>
+          <button type="button" class="btn btn-outline btn-sm" id="importPickBtn">ファイルを選択</button>
+        </div>
+
+        <div class="import-error" id="importError" hidden></div>
+
+        <div class="import-preview" id="importPreview" hidden>
+          <div class="import-summary-grid" id="importSummaryGrid"></div>
+
+          <div class="import-meds-box" id="importMedsBox" hidden>
+            <label class="checkbox-row">
+              <input type="checkbox" id="autoRegisterMedsChk" checked>
+              <span>ファイルから見つかったお薬を「お薬リスト」に自動登録する（そのままタップ選択できるようになります）</span>
+            </label>
+            <div class="discovered-meds-chips" id="discoveredMedsChips"></div>
+          </div>
+
+          <h3 class="preview-heading">取り込み内容プレビュー（最新5件）</h3>
+          <div class="table-scroll">
+            <table class="records-table preview-table">
+              <thead>
+                <tr>
+                  <th>日時</th>
+                  <th class="num-col">血糖値</th>
+                  <th>タイミング</th>
+                  <th>お薬</th>
+                  <th>タグ・備考</th>
+                </tr>
+              </thead>
+              <tbody id="importPreviewBody"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+      <div class="modal-foot">
+        <button type="button" class="btn btn-outline" data-close-modal="importModal">キャンセル</button>
+        <button type="button" class="btn btn-primary" id="confirmImportBtn" disabled>取り込む</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== MODAL: EDIT RECORD ==================== -->
+  <div class="modal-backdrop" id="editModal" hidden>
+    <div class="modal-dialog" role="dialog" aria-modal="true" aria-labelledby="editModalTitle">
+      <div class="modal-head">
+        <h2 class="modal-title" id="editModalTitle">記録を編集</h2>
+        <button type="button" class="icon-close" data-close-modal="editModal" aria-label="閉じる">×</button>
+      </div>
+      <form id="editRecordForm">
+        <div class="modal-body">
+          <input type="hidden" id="editRecId">
+          <div class="form-two-col">
+            <div class="field-group">
+              <label class="field-label" for="editDate">日付</label>
+              <input type="date" id="editDate" class="text-input" required>
+            </div>
+            <div class="field-group">
+              <label class="field-label" for="editTime">時刻</label>
+              <input type="time" id="editTime" class="text-input" required>
+            </div>
+          </div>
+          <div class="field-group">
+            <label class="field-label" for="editGlucose">血糖値 (mg/dL)</label>
+            <input type="number" id="editGlucose" class="text-input" inputmode="numeric" min="20" max="600" required>
+          </div>
+          <div class="field-group">
+            <label class="field-label" for="editTiming">タイミング</label>
+            <select id="editTiming" class="select-input full-width"></select>
+          </div>
+          <div class="field-group">
+            <span class="field-label">お薬</span>
+            <div class="med-chip-list" id="editMedChips"></div>
+          </div>
+          <div class="field-group">
+            <span class="field-label">追加タグ</span>
+            <div class="extra-tag-row" id="editExtraTags"></div>
+          </div>
+          <div class="field-group">
+            <label class="field-label" for="editNote">メモ</label>
+            <input type="text" id="editNote" class="text-input" maxlength="200">
+          </div>
+        </div>
+        <div class="modal-foot">
+          <button type="button" class="btn btn-danger-ghost" id="editDeleteBtn">削除</button>
+          <div class="spacer"></div>
+          <button type="button" class="btn btn-outline" data-close-modal="editModal">キャンセル</button>
+          <button type="submit" class="btn btn-primary">更新する</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- ==================== MODAL: PRESET SET BUILDER ==================== -->
+  <div class="modal-backdrop" id="presetModal" hidden>
+    <div class="modal-dialog" role="dialog" aria-modal="true" aria-labelledby="presetModalTitle">
+      <div class="modal-head">
+        <h2 class="modal-title" id="presetModalTitle">お薬の定番セットを作成</h2>
+        <button type="button" class="icon-close" data-close-modal="presetModal" aria-label="閉じる">×</button>
+      </div>
+      <form id="presetForm">
+        <div class="modal-body">
+          <div class="field-group">
+            <label class="field-label" for="presetName">セット名（例：朝の薬、夕食後の薬）</label>
+            <input type="text" id="presetName" class="text-input" placeholder="朝の薬" required maxlength="30">
+          </div>
+          <div class="field-group">
+            <span class="field-label">含めるお薬を選択</span>
+            <div class="preset-med-picker" id="presetMedPicker"></div>
+          </div>
+        </div>
+        <div class="modal-foot">
+          <button type="button" class="btn btn-outline" data-close-modal="presetModal">キャンセル</button>
+          <button type="submit" class="btn btn-primary">セットを保存</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Toast Notification -->
+  <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+
+  <script src="js/storage.js" defer></script>
+  <script src="js/hba1c.js" defer></script>
+  <script src="js/xlsx-parser.js" defer></script>
+  <script src="js/xlsx-exporter.js" defer></script>
+  <script src="js/charts.js" defer></script>
+  <script src="js/app.js" defer></script>
+</body>
+</html>
