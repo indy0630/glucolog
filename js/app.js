@@ -21,6 +21,8 @@
     // Quick Entry state
     entryTiming: 'breakfast_before',
     entryTimingManual: false,
+    entryDateTimeManual: false,
+    lastHiddenAt: 0,
     entrySelectedMeds: new Map(), // medId -> { medId, name, count, unit }
     entryExtraTags: new Set(),
 
@@ -145,6 +147,7 @@
     });
 
     if (viewName === 'home') {
+      syncEntryNowIfAuto();
       renderHomeSummary();
       requestAnimationFrame(() => renderHomeChart());
     } else if (viewName === 'charts') {
@@ -158,14 +161,51 @@
   }
 
   // ---------- Quick Entry Form ----------
+  function updateNowBtnVisual() {
+    const btn = $('setNowBtn');
+    if (!btn) return;
+    btn.classList.toggle('is-manual', state.entryDateTimeManual);
+    btn.title = state.entryDateTimeManual ? '手動変更中（押すと現在時刻に戻ります）' : '現在時刻に合わせる';
+  }
+
   function setEntryToNow() {
     const now = new Date();
+    state.entryDateTimeManual = false;
     $('entryDate').value = toDateInputValue(now);
     $('entryTime').value = toTimeInputValue(now);
     if (!state.entryTimingManual) {
       state.entryTiming = suggestTimingByHour(now.getHours());
       renderEntryTimingChips();
     }
+    updateNowBtnVisual();
+  }
+
+  function syncEntryNowIfAuto(forceOnLongIdle) {
+    // Don't overwrite while user is actively picking a date/time
+    const active = document.activeElement;
+    if (active === $('entryDate') || active === $('entryTime')) return;
+
+    // If app was in background for >3 hours and glucose input is still blank, reset stale manual time too
+    if (forceOnLongIdle && state.entryDateTimeManual && !$('entryGlucose').value.trim()) {
+      state.entryDateTimeManual = false;
+      state.entryTimingManual = false;
+    }
+
+    if (state.entryDateTimeManual) return;
+    const now = new Date();
+    const dateVal = toDateInputValue(now);
+    const timeVal = toTimeInputValue(now);
+    if ($('entryDate').value !== dateVal) $('entryDate').value = dateVal;
+    if ($('entryTime').value !== timeVal) $('entryTime').value = timeVal;
+
+    if (!state.entryTimingManual) {
+      const suggested = suggestTimingByHour(now.getHours());
+      if (state.entryTiming !== suggested) {
+        state.entryTiming = suggested;
+        renderEntryTimingChips();
+      }
+    }
+    updateNowBtnVisual();
   }
 
   function updateLiveGlucoseStatus() {
@@ -290,11 +330,25 @@
       return;
     }
 
-    const dateStr = $('entryDate').value;
-    const timeStr = $('entryTime').value || '00:00';
-    const [y, m, d] = dateStr.split('-').map(Number);
-    const [hh, mm] = timeStr.split(':').map(Number);
-    const ts = new Date(y, m - 1, d, hh, mm, 0).getTime();
+    let ts;
+    if (!state.entryDateTimeManual) {
+      // Always capture fresh current time when user did not manually backdate
+      const now = new Date();
+      ts = new Date(
+        now.getFullYear(),
+        now.getMonth(),
+        now.getDate(),
+        now.getHours(),
+        now.getMinutes(),
+        0
+      ).getTime();
+    } else {
+      const dateStr = $('entryDate').value;
+      const timeStr = $('entryTime').value || '00:00';
+      const [y, m, d] = dateStr.split('-').map(Number);
+      const [hh, mm] = timeStr.split(':').map(Number);
+      ts = new Date(y, m - 1, d, hh, mm, 0).getTime();
+    }
 
     const meds = Array.from(state.entrySelectedMeds.values());
     const extraTags = Array.from(state.entryExtraTags);
@@ -1235,9 +1289,12 @@
     // Quick Entry form
     $('setNowBtn').addEventListener('click', () => {
       state.entryTimingManual = false;
+      state.entryDateTimeManual = false;
       setEntryToNow();
     });
-    $('entryTime').addEventListener('change', () => {
+    const markDateTimeManual = () => {
+      state.entryDateTimeManual = true;
+      updateNowBtnVisual();
       if (!state.entryTimingManual) {
         const hh = parseInt(($('entryTime').value || '0').split(':')[0], 10);
         if (isFinite(hh)) {
@@ -1245,9 +1302,31 @@
           renderEntryTimingChips();
         }
       }
-    });
+    };
+    $('entryDate').addEventListener('change', markDateTimeManual);
+    $('entryDate').addEventListener('input', markDateTimeManual);
+    $('entryTime').addEventListener('change', markDateTimeManual);
+    $('entryTime').addEventListener('input', markDateTimeManual);
+    $('entryGlucose').addEventListener('focus', () => syncEntryNowIfAuto(false));
     $('entryGlucose').addEventListener('input', updateLiveGlucoseStatus);
     $('quickEntryForm').addEventListener('submit', handleQuickEntrySubmit);
+
+    // Keep date/time fresh when Android/iOS PWA resumes from background or stays open
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'hidden') {
+        state.lastHiddenAt = Date.now();
+      } else if (document.visibilityState === 'visible') {
+        const hiddenMs = state.lastHiddenAt ? Date.now() - state.lastHiddenAt : 0;
+        syncEntryNowIfAuto(hiddenMs > 3 * 3600000);
+      }
+    });
+    window.addEventListener('focus', () => syncEntryNowIfAuto(false));
+    window.addEventListener('pageshow', () => syncEntryNowIfAuto(false));
+    setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        syncEntryNowIfAuto(false);
+      }
+    }, 15000);
 
     // Timing chips
     $('entryTimingChips').addEventListener('click', (ev) => {
