@@ -1,4 +1,4 @@
-const CACHE_NAME = 'glucolog-v6';
+const CACHE_NAME = 'glucolog-v7';
 const ASSETS = [
   './',
   './index.html',
