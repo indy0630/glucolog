@@ -332,6 +332,12 @@ button {
   color: var(--accent);
 }
 
+.btn-ghost-xs.is-manual {
+  background: #FEF3C7;
+  border-color: #F59E0B;
+  color: #92400E;
+}
+
 .link-btn {
   border: none;
   background: none;
