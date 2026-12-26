@@ -3,6 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self';">
   <meta name="theme-color" content="#0F766E">
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
@@ -217,7 +218,7 @@
         <!-- TIR Visual Bar -->
         <div class="card">
           <div class="card-head-between">
-            <h2 class="card-title">目標範囲内の割合（TIR）</h2>
+            <h2 class="card-title">目標範囲内の割合（回数ベース / TIR参考）</h2>
             <span class="card-sub" id="tirRangeLabel">目標: 70〜140 mg/dL</span>
           </div>
           <div class="tir-bar-wrap" id="tirBarWrap"></div>
@@ -385,7 +386,7 @@
 
             <form class="med-add-form" id="addMedForm">
               <div class="med-form-row">
-                <input type="text" id="newMedName" class="text-input" placeholder="薬の名前（例：グリクサンビ）" required maxlength="40">
+                <input type="text" id="newMedName" class="text-input" placeholder="薬の名前（例：○○薬）" required maxlength="40">
                 <div class="med-count-unit">
                   <input type="number" id="newMedCount" class="text-input num-input" value="1" min="0.25" max="20" step="0.25" required aria-label="標準の数">
                   <select id="newMedUnit" class="select-input" aria-label="単位">
