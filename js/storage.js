@@ -14,12 +14,95 @@
     lowThreshold: 70,
     highThreshold: 140,
     veryHighThreshold: 180,
-    postMealHighThreshold: 180,
     hba1cWindowDays: 90,
     hba1cMinDays: 7,
     hba1cMinCount: 21,
     hba1cAnchor: 'latest', // 'latest' | 'today'
   };
+
+  function safeHexColor(color, fallback) {
+    return typeof color === 'string' && /^#[0-9a-fA-F]{6}$/.test(color)
+      ? color
+      : (fallback || '#0F766E');
+  }
+
+  function normalizeSettings(raw) {
+    const src = raw && typeof raw === 'object' ? raw : {};
+    const clampInt = (v, min, max, fallback) => {
+      const n = Math.round(Number(v));
+      return isFinite(n) && n >= min && n <= max ? n : fallback;
+    };
+    let low = clampInt(src.lowThreshold, 40, 100, DEFAULT_SETTINGS.lowThreshold);
+    let high = clampInt(src.highThreshold, 100, 220, DEFAULT_SETTINGS.highThreshold);
+    let veryHigh = clampInt(src.veryHighThreshold, 140, 300, DEFAULT_SETTINGS.veryHighThreshold);
+    if (!(low < high && high <= veryHigh)) {
+      low = DEFAULT_SETTINGS.lowThreshold;
+      high = DEFAULT_SETTINGS.highThreshold;
+      veryHigh = DEFAULT_SETTINGS.veryHighThreshold;
+    }
+    return {
+      lowThreshold: low,
+      highThreshold: high,
+      veryHighThreshold: veryHigh,
+      hba1cWindowDays: clampInt(src.hba1cWindowDays, 14, 180, DEFAULT_SETTINGS.hba1cWindowDays),
+      hba1cMinDays: clampInt(src.hba1cMinDays, 3, 60, DEFAULT_SETTINGS.hba1cMinDays),
+      hba1cMinCount: clampInt(src.hba1cMinCount, 7, 200, DEFAULT_SETTINGS.hba1cMinCount),
+      hba1cAnchor: src.hba1cAnchor === 'today' ? 'today' : 'latest',
+    };
+  }
+
+  function normalizeMedication(med, idx) {
+    if (!med || typeof med !== 'object' || !med.name) return null;
+    const name = String(med.name).trim().slice(0, 60);
+    if (!name) return null;
+    const countNum = Number(med.count != null ? med.count : med.defaultCount);
+    const defaultCount = isFinite(countNum) && countNum > 0 && countNum <= 20
+      ? Math.round(countNum * 100) / 100
+      : 1;
+    const unit = String(med.unit || '錠').trim().slice(0, 12) || '錠';
+    return {
+      id: typeof med.id === 'string' && med.id.trim() ? med.id.trim() : generateId(),
+      name,
+      defaultCount,
+      unit,
+      color: safeHexColor(med.color, MED_COLORS[(idx || 0) % MED_COLORS.length]),
+    };
+  }
+
+  function normalizePreset(preset, validMedIds) {
+    if (!preset || typeof preset !== 'object' || !preset.name) return null;
+    const name = String(preset.name).trim().slice(0, 40);
+    if (!name) return null;
+    const rawItems = Array.isArray(preset.items) ? preset.items : [];
+    const items = rawItems
+      .filter((it) => it && typeof it.medId === 'string' && (!validMedIds || validMedIds.has(it.medId)))
+      .map((it) => {
+        const c = Number(it.count);
+        return {
+          medId: it.medId,
+          count: isFinite(c) && c > 0 && c <= 20 ? Math.round(c * 100) / 100 : 1,
+        };
+      });
+    if (items.length === 0) return null;
+    return {
+      id: typeof preset.id === 'string' && preset.id.trim() ? preset.id.trim() : generateId(),
+      name,
+      items,
+    };
+  }
+
+  async function requestPersistentStorage() {
+    try {
+      if (navigator.storage && typeof navigator.storage.persist === 'function') {
+        const already = await navigator.storage.persisted();
+        if (!already) return await navigator.storage.persist();
+        return true;
+      }
+    } catch (_e) {
+      // ignore if unsupported
+    }
+    return false;
+  }
 
   // Canonical timing definitions matching Japanese clinical usage & MySugr tags
   const TIMING_OPTIONS = [
@@ -92,7 +175,7 @@
         records: Array.isArray(parsed.records) ? parsed.records : [],
         medications: Array.isArray(parsed.medications) ? parsed.medications : [],
         presets: Array.isArray(parsed.presets) ? parsed.presets : [],
-        settings: { ...DEFAULT_SETTINGS, ...(parsed.settings || {}) },
+        settings: normalizeSettings(parsed.settings),
       };
     } catch (_e) {
       return { records: [], medications: [], presets: [], settings: { ...DEFAULT_SETTINGS } };
@@ -104,6 +187,7 @@
       localStorage.setItem(LS_KEY, JSON.stringify(data));
     } catch (err) {
       console.error('localStorage save failed:', err);
+      throw new Error('端末の保存領域に書き込めませんでした（容量不足の可能性があります）。JSONバックアップをご保存ください。');
     }
   }
 
@@ -182,7 +266,7 @@
       records,
       medications: Array.isArray(metaMap.medications) ? metaMap.medications : [],
       presets: Array.isArray(metaMap.presets) ? metaMap.presets : [],
-      settings: { ...DEFAULT_SETTINGS, ...(metaMap.settings || {}) },
+      settings: normalizeSettings(metaMap.settings),
     };
   }
 
@@ -263,15 +347,24 @@
   }
 
   async function replaceAllData(payload) {
-    const records = (Array.isArray(payload.records) ? payload.records : []).map(normalizeRecord);
-    const medications = Array.isArray(payload.medications) ? payload.medications : [];
-    const presets = Array.isArray(payload.presets) ? payload.presets : [];
-    const settings = { ...DEFAULT_SETTINGS, ...(payload.settings || {}) };
+    const rawRecords = Array.isArray(payload.records) ? payload.records : [];
+    const records = rawRecords
+      .filter((r) => r && typeof r === 'object')
+      .map(normalizeRecord)
+      .filter((r) => isFinite(r.glucose) && r.glucose >= 1 && r.glucose <= 1000 && isFinite(r.timestamp));
+    const medications = (Array.isArray(payload.medications) ? payload.medications : [])
+      .map((m, i) => normalizeMedication(m, i))
+      .filter(Boolean);
+    const validMedIds = new Set(medications.map((m) => m.id));
+    const presets = (Array.isArray(payload.presets) ? payload.presets : [])
+      .map((p) => normalizePreset(p, validMedIds))
+      .filter(Boolean);
+    const settings = normalizeSettings(payload.settings);
 
     const db = await openDB();
     if (!db) {
       writeLS({ records, medications, presets, settings });
-      return;
+      return { recordsCount: records.length, medicationsCount: medications.length };
     }
     const tx = db.transaction([STORE_RECORDS, STORE_META], 'readwrite');
     const recStore = tx.objectStore(STORE_RECORDS);
@@ -282,6 +375,7 @@
     metaStore.put({ key: 'presets', value: presets });
     metaStore.put({ key: 'settings', value: settings });
     await txDone(tx);
+    return { recordsCount: records.length, medicationsCount: medications.length };
   }
 
   function getTimingMeta(timingId) {
@@ -289,15 +383,18 @@
   }
 
   // Export CSV (UTF-8 with BOM so Excel on Windows opens Japanese cleanly)
+  // Neutralizes spreadsheet formula injection (=, +, -, @, tab, CR) on text cells
   function recordsToCSV(records) {
     const header = ['日付', '時刻', '血糖値(mg/dL)', 'タイミング', '追加タグ', '服薬', 'メモ'];
-    const escape = (val) => {
-      const s = String(val == null ? '' : val);
+    const neutralizeFormula = (s) => (/^[=+\-@\t\r]/.test(s) ? "'" + s : s);
+    const escape = (val, isNumeric) => {
+      let s = String(val == null ? '' : val);
+      if (!isNumeric) s = neutralizeFormula(s);
       if (/[",\r\n]/.test(s)) return '"' + s.replace(/"/g, '""') + '"';
       return s;
     };
     const sorted = [...records].sort((a, b) => b.timestamp - a.timestamp);
-    const lines = [header.map(escape).join(',')];
+    const lines = [header.map((h) => escape(h, false)).join(',')];
     for (const r of sorted) {
       const d = new Date(r.timestamp);
       const dateStr = `${d.getFullYear()}/${String(d.getMonth() + 1).padStart(2, '0')}/${String(d.getDate()).padStart(2, '0')}`;
@@ -305,7 +402,15 @@
       const timingLabel = getTimingMeta(r.timing).label;
       const tagsStr = (r.extraTags || []).join(' / ');
       const medsStr = (r.medications || []).map((m) => `${m.name} ${m.count}${m.unit || '錠'}`).join('、');
-      lines.push([dateStr, timeStr, r.glucose, timingLabel, tagsStr, medsStr, r.note || ''].map(escape).join(','));
+      lines.push([
+        escape(dateStr, false),
+        escape(timeStr, false),
+        escape(r.glucose, true),
+        escape(timingLabel, false),
+        escape(tagsStr, false),
+        escape(medsStr, false),
+        escape(r.note || '', false),
+      ].join(','));
     }
     return '\uFEFF' + lines.join('\r\n');
   }
@@ -315,6 +420,11 @@
     TIMING_OPTIONS,
     EXTRA_TAGS,
     MED_COLORS,
+    safeHexColor,
+    normalizeSettings,
+    normalizeMedication,
+    normalizePreset,
+    requestPersistentStorage,
     generateId,
     normalizeRecord,
     recordSignature,

@@ -223,10 +223,17 @@
   function formatRecordTags(rec) {
     const parts = [];
     const base = TIMING_TO_MYSUGR_TAG[rec.timing] || '';
+    const baseTokens = new Set(
+      base ? base.split(',').map((s) => s.trim()).filter(Boolean) : []
+    );
     if (base) parts.push(base);
     if (Array.isArray(rec.extraTags) && rec.extraTags.length > 0) {
       for (const t of rec.extraTags) {
-        if (t && !base.includes(t)) parts.push(t);
+        const clean = String(t || '').trim();
+        if (clean && !baseTokens.has(clean)) {
+          parts.push(clean);
+          baseTokens.add(clean);
+        }
       }
     }
     return parts.join(', ');

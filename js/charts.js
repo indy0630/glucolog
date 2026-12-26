@@ -9,6 +9,19 @@
 
   const chartInstances = new WeakMap();
 
+  function escapeHtml(str) {
+    return String(str == null ? '' : str)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  function safeHexColor(color, fallback) {
+    return typeof color === 'string' && /^#[0-9a-fA-F]{6}$/.test(color) ? color : (fallback || '#0F766E');
+  }
+
   function setupCanvas(canvas) {
     const dpr = Math.min(window.devicePixelRatio || 1, 2.5);
     const rect = canvas.getBoundingClientRect();
@@ -335,15 +348,18 @@
           const r = p.rec;
           const timing = global.GlucoStorage.getTimingMeta(r.timing).label;
           const medsHtml = (r.medications || []).length > 0
-            ? `<div class="tip-meds">薬: ${r.medications.map((m) => `${m.name} ${m.count}${m.unit || '錠'}`).join('・')}</div>`
+            ? `<div class="tip-meds">薬: ${r.medications.map((m) => {
+                const cnt = isFinite(Number(m.count)) ? Number(m.count) : 1;
+                return `${escapeHtml(m.name)} ${escapeHtml(cnt)}${escapeHtml(m.unit || '錠')}`;
+              }).join('・')}</div>`
             : '';
           if (tip) {
             tip.innerHTML = `
-              <div class="tip-date">${formatDateTimeFull(r.timestamp)}</div>
+              <div class="tip-date">${escapeHtml(formatDateTimeFull(r.timestamp))}</div>
               <div class="tip-val-row">
-                <span class="tip-val" style="color:${p.zone.color}">${r.glucose}</span>
+                <span class="tip-val" style="color:${safeHexColor(p.zone.color)}">${Number(r.glucose)}</span>
                 <span class="tip-unit">mg/dL</span>
-                <span class="tip-badge">${timing}</span>
+                <span class="tip-badge">${escapeHtml(timing)}</span>
               </div>
               ${medsHtml}
             `;
@@ -520,11 +536,11 @@
           const timing = global.GlucoStorage.getTimingMeta(p.rec.timing).label;
           if (tip) {
             tip.innerHTML = `
-              <div class="tip-date">${formatDateTimeFull(p.rec.timestamp)}</div>
+              <div class="tip-date">${escapeHtml(formatDateTimeFull(p.rec.timestamp))}</div>
               <div class="tip-val-row">
-                <span class="tip-val" style="color:${p.zone.color}">${p.rec.glucose}</span>
+                <span class="tip-val" style="color:${safeHexColor(p.zone.color)}">${Number(p.rec.glucose)}</span>
                 <span class="tip-unit">mg/dL</span>
-                <span class="tip-badge">${timing}</span>
+                <span class="tip-badge">${escapeHtml(timing)}</span>
               </div>
             `;
             positionTooltip(tip, canvas, p.x, p.y);
@@ -657,7 +673,7 @@
         if (hit >= 0 && tip) {
           const s = bars[hit].s;
           tip.innerHTML = `
-            <div class="tip-date">${s.label}（${s.uniqueDays}日・${s.count}回）</div>
+            <div class="tip-date">${escapeHtml(s.label)}（${Number(s.uniqueDays)}日・${Number(s.count)}回）</div>
             <div class="tip-val-row">
               <span class="tip-val" style="color:#0F766E">${s.eHbA1c.toFixed(1)}%</span>
               <span class="tip-badge">平均 ${Math.round(s.mean)} mg/dL</span>

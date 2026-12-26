@@ -105,6 +105,19 @@
     return Number.isInteger(v) ? String(v) : String(v);
   }
 
+  function stepMedCount(current, dir) {
+    const hasQuarter = Math.round(current * 100) % 50 !== 0;
+    let step = 1;
+    if (hasQuarter) step = 0.25;
+    else if (dir > 0 ? current < 1 : current <= 1) step = 0.5;
+    else if (!Number.isInteger(current)) step = 0.5;
+    return Math.round((current + dir * step) * 100) / 100;
+  }
+
+  function safeColor(color) {
+    return Storage.safeHexColor(color, '#0F766E');
+  }
+
   function suggestTimingByHour(hour) {
     if (hour >= 4 && hour < 10) return 'breakfast_before';
     if (hour >= 10 && hour < 11) return 'breakfast_after';
@@ -228,7 +241,13 @@
 
     const zone = Analytics.getGlucoseZone(val, state.settings);
     wrap.classList.add(`zone-${zone.id}`);
-    statusEl.innerHTML = `<span class="status-dot" style="background:${zone.color}"></span><span class="status-text" style="color:${zone.color}">${zone.label}</span>`;
+    let label = zone.label;
+    if (val < 54) {
+      label = '著しい低血糖（症状があれば補食・受診）';
+    } else if (val >= 250) {
+      label = '著しい高血糖（体調に注意・必要時受診）';
+    }
+    statusEl.innerHTML = `<span class="status-dot" style="background:${safeColor(zone.color)}"></span><span class="status-text" style="color:${safeColor(zone.color)}">${escapeHtml(label)}</span>`;
   }
 
   function renderEntryTimingChips() {
@@ -277,7 +296,7 @@
         return `
           <div class="med-chip ${isSel ? 'selected' : ''}" data-med-id="${escapeHtml(med.id)}">
             <button type="button" class="med-chip-toggle" data-action="toggle-med" data-med-id="${escapeHtml(med.id)}">
-              <span class="med-dot" style="background:${escapeHtml(med.color || '#0F766E')}"></span>
+              <span class="med-dot" style="background:${safeColor(med.color)}"></span>
               <span>${escapeHtml(med.name)}</span>
               ${!isSel ? `<span style="color:var(--text-muted);font-size:12px;">${formatCount(med.defaultCount)}${escapeHtml(med.unit || '錠')}</span>` : ''}
             </button>
@@ -348,21 +367,31 @@
       const [y, m, d] = dateStr.split('-').map(Number);
       const [hh, mm] = timeStr.split(':').map(Number);
       ts = new Date(y, m - 1, d, hh, mm, 0).getTime();
+      if (!isFinite(ts) || !y || !m || !d) {
+        showToast('日付または時刻が正しくありません');
+        return;
+      }
     }
 
     const meds = Array.from(state.entrySelectedMeds.values());
     const extraTags = Array.from(state.entryExtraTags);
     const note = $('entryNote').value.trim();
 
-    const rec = await Storage.saveRecord({
-      timestamp: ts,
-      glucose: glucoseVal,
-      timing: state.entryTiming,
-      extraTags,
-      medications: meds,
-      note,
-      source: 'manual',
-    });
+    let rec;
+    try {
+      rec = await Storage.saveRecord({
+        timestamp: ts,
+        glucose: glucoseVal,
+        timing: state.entryTiming,
+        extraTags,
+        medications: meds,
+        note,
+        source: 'manual',
+      });
+    } catch (err) {
+      showToast(err.message || '記録の保存に失敗しました');
+      return;
+    }
 
     state.records.push(rec);
     state.records.sort((a, b) => b.timestamp - a.timestamp);
@@ -457,7 +486,8 @@
         </div>
       </div>
       ${extraRows}
-      <p class="medical-note">※ADAG式 (平均血糖+46.7)÷28.7 による参考推定値です。診断や治療の判断は医療機関の検査値をご確認ください。</p>
+      ${res.biasNote ? `<p class="medical-note" style="color:#92400E;background:#FFFBEB;padding:6px 9px;border-radius:7px;margin-top:8px;">⚠ ${escapeHtml(res.biasNote)}</p>` : ''}
+      <p class="medical-note">※ADAG式 (平均血糖+46.7)÷28.7 による参考推定値です（GMIはCGM向けの近似式のため数値に差が出ることがあります）。診断や治療の判断は医療機関の検査値をご確認ください。</p>
     `;
   }
 
@@ -786,7 +816,7 @@
           (m, idx) => `
           <div class="med-master-row">
             <div class="med-master-info">
-              <span class="med-dot" style="background:${escapeHtml(m.color || '#0F766E')}"></span>
+              <span class="med-dot" style="background:${safeColor(m.color)}"></span>
               <span class="med-master-name">${escapeHtml(m.name)}</span>
               <span class="med-master-default">標準: ${formatCount(m.defaultCount)}${escapeHtml(m.unit || '錠')}</span>
             </div>
@@ -923,7 +953,7 @@
         return `
           <div class="med-chip ${isSel ? 'selected' : ''}">
             <button type="button" class="med-chip-toggle" data-edit-med-action="toggle" data-med-id="${escapeHtml(med.id)}">
-              <span class="med-dot" style="background:${escapeHtml(med.color || '#0F766E')}"></span>
+              <span class="med-dot" style="background:${safeColor(med.color)}"></span>
               <span>${escapeHtml(med.name)}</span>
             </button>
             ${
@@ -961,15 +991,31 @@
     const ts = new Date(y, m - 1, d, hh, mm, 0).getTime();
     const glucose = Math.round(Number($('editGlucose').value));
 
-    const updated = await Storage.saveRecord({
-      ...existing,
-      timestamp: ts,
-      glucose,
-      timing: $('editTiming').value,
-      medications: Array.from(state.editSelectedMeds.values()),
-      extraTags: Array.from(state.editExtraTags),
-      note: $('editNote').value.trim(),
-    });
+    if (!isFinite(ts) || !y || !m || !d) {
+      showToast('日付または時刻が正しくありません');
+      return;
+    }
+    if (!isFinite(glucose) || glucose < 20 || glucose > 600) {
+      showToast('血糖値は20〜600の範囲で入力してください');
+      $('editGlucose').focus();
+      return;
+    }
+
+    let updated;
+    try {
+      updated = await Storage.saveRecord({
+        ...existing,
+        timestamp: ts,
+        glucose,
+        timing: $('editTiming').value,
+        medications: Array.from(state.editSelectedMeds.values()),
+        extraTags: Array.from(state.editExtraTags),
+        note: $('editNote').value.trim(),
+      });
+    } catch (err) {
+      showToast(err.message || '記録の更新に失敗しました');
+      return;
+    }
 
     const idx = state.records.findIndex((r) => r.id === id);
     if (idx >= 0) state.records[idx] = updated;
@@ -1003,7 +1049,7 @@
         <label class="preset-pick-row">
           <span style="display:flex;align-items:center;gap:8px;font-weight:600;">
             <input type="checkbox" class="preset-med-chk" value="${escapeHtml(m.id)}">
-            <span class="med-dot" style="background:${escapeHtml(m.color)}"></span>
+            <span class="med-dot" style="background:${safeColor(m.color)}"></span>
             <span>${escapeHtml(m.name)}</span>
           </span>
           <span style="font-size:13px;color:var(--text-secondary);">${formatCount(m.defaultCount)}${escapeHtml(m.unit || '錠')}</span>
@@ -1361,15 +1407,13 @@
       } else if (action === 'inc-med') {
         const sel = state.entrySelectedMeds.get(medId);
         if (sel) {
-          const step = sel.count < 1 ? 0.5 : (Number.isInteger(sel.count) ? 1 : 0.5);
-          sel.count = Math.min(20, Math.round((sel.count + step) * 100) / 100);
+          sel.count = Math.min(20, stepMedCount(sel.count, +1));
           renderEntryMedChips();
         }
       } else if (action === 'dec-med') {
         const sel = state.entrySelectedMeds.get(medId);
         if (sel) {
-          const step = sel.count <= 1 ? 0.5 : (Number.isInteger(sel.count) ? 1 : 0.5);
-          const next = Math.round((sel.count - step) * 100) / 100;
+          const next = stepMedCount(sel.count, -1);
           if (next <= 0) state.entrySelectedMeds.delete(medId);
           else sel.count = next;
           renderEntryMedChips();
@@ -1477,7 +1521,12 @@
       if (delBtn) {
         const id = delBtn.dataset.medDel;
         state.medications = state.medications.filter((m) => m.id !== id);
+        // Keep preset sets consistent by removing deleted medId references
+        state.presets = state.presets
+          .map((p) => ({ ...p, items: (p.items || []).filter((it) => it.medId !== id) }))
+          .filter((p) => p.items.length > 0);
         await Storage.saveMeta('medications', state.medications);
+        await Storage.saveMeta('presets', state.presets);
         renderSettingsView();
         renderEntryMedChips();
         showToast('お薬を削除しました');
@@ -1603,13 +1652,13 @@
       } else if (action === 'inc') {
         const sel = state.editSelectedMeds.get(medId);
         if (sel) {
-          sel.count = Math.min(20, Math.round((sel.count + (sel.count < 1 ? 0.5 : 1)) * 100) / 100);
+          sel.count = Math.min(20, stepMedCount(sel.count, +1));
           renderEditMedChips();
         }
       } else if (action === 'dec') {
         const sel = state.editSelectedMeds.get(medId);
         if (sel) {
-          const next = Math.round((sel.count - (sel.count <= 1 ? 0.5 : 1)) * 100) / 100;
+          const next = stepMedCount(sel.count, -1);
           if (next <= 0) state.editSelectedMeds.delete(medId);
           else sel.count = next;
           renderEditMedChips();
@@ -1669,6 +1718,9 @@
     renderEntryExtraTags();
     renderHomeSummary();
     requestAnimationFrame(() => renderHomeChart());
+
+    // Ask browser to protect IndexedDB data from automatic eviction
+    Storage.requestPersistentStorage();
 
     // Register Service Worker when served over HTTP(S) for PWA offline installability
     if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1')) {

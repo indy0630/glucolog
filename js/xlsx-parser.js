@@ -6,6 +6,8 @@
   'use strict';
 
   const EXCEL_EPOCH_UTC = Date.UTC(1899, 11, 30);
+  const MAX_DECOMPRESSED_BYTES = 30 * 1024 * 1024; // 30 MB per ZIP entry (ZIP bomb guard)
+  const MAX_ZIP_ENTRIES = 500;
 
   // ---------- Minimal ZIP reader (Central Directory + DecompressionStream) ----------
   async function unzipEntries(arrayBuffer) {
@@ -26,13 +28,17 @@
       throw new Error('有効なExcel (.xlsx) ファイルではありません（ZIP構造が見つかりません）。');
     }
 
-    const totalEntries = view.getUint16(eocdOffset + 10, true);
+    const totalEntries = Math.min(view.getUint16(eocdOffset + 10, true), MAX_ZIP_ENTRIES);
     const cdOffset = view.getUint32(eocdOffset + 16, true);
+    if (cdOffset > len) {
+      throw new Error('破損したExcel (.xlsx) ファイルです（ディレクトリ位置が不正）。');
+    }
     const decoder = new TextDecoder('utf-8');
 
     const entries = new Map();
     let offset = cdOffset;
     for (let i = 0; i < totalEntries; i++) {
+      if (offset + 46 > len) break;
       if (view.getUint32(offset, true) !== 0x02014b50) break;
       const method = view.getUint16(offset + 10, true);
       const compressedSize = view.getUint32(offset + 20, true);
@@ -40,6 +46,7 @@
       const extraLen = view.getUint16(offset + 30, true);
       const commentLen = view.getUint16(offset + 32, true);
       const localHeaderOffset = view.getUint32(offset + 42, true);
+      if (offset + 46 + nameLen > len) break;
       const name = decoder.decode(bytes.subarray(offset + 46, offset + 46 + nameLen));
 
       entries.set(name, { method, compressedSize, localHeaderOffset });
@@ -50,15 +57,22 @@
       const entry = entries.get(name);
       if (!entry) return null;
       const lh = entry.localHeaderOffset;
-      if (view.getUint32(lh, true) !== 0x04034b50) {
+      if (lh + 30 > len || view.getUint32(lh, true) !== 0x04034b50) {
         throw new Error(`ZIPエントリ読み込みエラー: ${name}`);
       }
       const lhNameLen = view.getUint16(lh + 26, true);
       const lhExtraLen = view.getUint16(lh + 28, true);
       const dataStart = lh + 30 + lhNameLen + lhExtraLen;
-      const compressed = bytes.subarray(dataStart, dataStart + entry.compressedSize);
+      const dataEnd = dataStart + entry.compressedSize;
+      if (dataStart > len || dataEnd > len) {
+        throw new Error(`破損したZIPエントリです: ${name}`);
+      }
+      const compressed = bytes.subarray(dataStart, dataEnd);
 
       if (entry.method === 0) {
+        if (compressed.byteLength > MAX_DECOMPRESSED_BYTES) {
+          throw new Error(`ファイルサイズが大きすぎます: ${name}`);
+        }
         return decoder.decode(compressed);
       }
       if (entry.method === 8) {
@@ -67,15 +81,56 @@
         }
         const ds = new DecompressionStream('deflate-raw');
         const writer = ds.writable.getWriter();
-        writer.write(compressed);
-        writer.close();
-        const rawBuf = await new Response(ds.readable).arrayBuffer();
-        return decoder.decode(rawBuf);
+        const writePromise = writer.write(compressed).then(() => writer.close());
+        const reader = ds.readable.getReader();
+        const chunks = [];
+        let totalRead = 0;
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          totalRead += value.byteLength;
+          if (totalRead > MAX_DECOMPRESSED_BYTES) {
+            await reader.cancel().catch(() => {});
+            throw new Error(`展開後のファイルサイズが上限(30MB)を超えています: ${name}`);
+          }
+          chunks.push(value);
+        }
+        await writePromise.catch(() => {});
+        const merged = new Uint8Array(totalRead);
+        let pos = 0;
+        for (const c of chunks) {
+          merged.set(c, pos);
+          pos += c.byteLength;
+        }
+        return decoder.decode(merged);
       }
       throw new Error(`未対応のZIP圧縮方式 (${entry.method})`);
     }
 
     return { entries, readText };
+  }
+
+  function parseXmlStrict(parser, xmlText, label) {
+    const doc = parser.parseFromString(xmlText, 'application/xml');
+    if (doc.getElementsByTagName('parsererror').length > 0) {
+      throw new Error(`Excel内部XML (${label}) の解析に失敗しました。ファイルが破損している可能性があります。`);
+    }
+    return doc;
+  }
+
+  function normalizeZipPath(target) {
+    const cleaned = String(target || '').replace(/\\/g, '/').replace(/^\/+/, '');
+    const prefixed = cleaned.startsWith('xl/') ? cleaned : 'xl/' + cleaned;
+    const parts = [];
+    for (const seg of prefixed.split('/')) {
+      if (!seg || seg === '.') continue;
+      if (seg === '..') {
+        if (parts.length > 0) parts.pop();
+      } else {
+        parts.push(seg);
+      }
+    }
+    return parts.join('/');
   }
 
   // ---------- Excel column letters -> 0-based index ----------
@@ -96,7 +151,7 @@
     const sharedStrings = [];
     const ssText = await zip.readText('xl/sharedStrings.xml');
     if (ssText) {
-      const ssDoc = parser.parseFromString(ssText, 'application/xml');
+      const ssDoc = parseXmlStrict(parser, ssText, 'sharedStrings.xml');
       const siNodes = ssDoc.getElementsByTagName('si');
       for (let i = 0; i < siNodes.length; i++) {
         const tNodes = siNodes[i].getElementsByTagName('t');
@@ -115,8 +170,8 @@
     const relsText = await zip.readText('xl/_rels/workbook.xml.rels');
 
     if (wbText && relsText) {
-      const wbDoc = parser.parseFromString(wbText, 'application/xml');
-      const relsDoc = parser.parseFromString(relsText, 'application/xml');
+      const wbDoc = parseXmlStrict(parser, wbText, 'workbook.xml');
+      const relsDoc = parseXmlStrict(parser, relsText, 'workbook.xml.rels');
       const relMap = new Map();
       const relNodes = relsDoc.getElementsByTagName('Relationship');
       for (let i = 0; i < relNodes.length; i++) {
@@ -138,7 +193,7 @@
         const rId = chosen.getAttribute('r:id') || chosen.getAttributeNS('http://schemas.openxmlformats.org/officeDocument/2006/relationships', 'id');
         const target = relMap.get(rId);
         if (target) {
-          sheetPath = target.startsWith('/') ? target.slice(1) : (target.startsWith('xl/') ? target : 'xl/' + target);
+          sheetPath = normalizeZipPath(target);
         }
       }
     }
@@ -148,7 +203,7 @@
       throw new Error(`ワークシート (${sheetPath}) が見つかりませんでした。`);
     }
 
-    const sheetDoc = parser.parseFromString(sheetText, 'application/xml');
+    const sheetDoc = parseXmlStrict(parser, sheetText, sheetPath);
     const rowNodes = sheetDoc.getElementsByTagName('row');
     const rows = [];
 
@@ -395,7 +450,7 @@
     return 'other';
   }
 
-  // ---------- MySugr Medication Parser: "テルミサルタン (1.000000), グリクサンビ (1.000000)" ----------
+  // ---------- MySugr Medication Parser: "薬A (1.000000), 薬B (1.000000)" ----------
   function parseMySugrMedications(medStr) {
     const raw = String(medStr == null ? '' : medStr).trim();
     if (!raw) return [];

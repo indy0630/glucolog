@@ -85,7 +85,7 @@
       if (!isFinite(v) || v <= 0) continue;
       sqDiff += (v - mean) * (v - mean);
     }
-    const sd = n > 1 ? Math.sqrt(sqDiff / n) : 0;
+    const sd = n > 1 ? Math.sqrt(sqDiff / (n - 1)) : 0;
     const cv = mean > 0 ? (sd / mean) * 100 : 0;
 
     return {
@@ -149,9 +149,9 @@
     }
 
     const now = Date.now();
-    // Anchor at latest record if hba1cAnchor === 'latest' (so imported history immediately computes!)
-    // Or today if anchored to today.
-    const anchorTs = settings.hba1cAnchor === 'today' ? now : Math.max(latestTs, Math.min(now, latestTs));
+    // Anchor at latest record if hba1cAnchor === 'latest' (so imported history immediately computes),
+    // or today if anchored to today.
+    const anchorTs = settings.hba1cAnchor === 'today' ? now : latestTs;
     const endDate = new Date(anchorTs);
     const startTs = anchorTs - windowDays * DAY_MS;
 
@@ -182,6 +182,24 @@
     const eHbA1c = ready ? calcAdagHbA1c(stats.mean) : null;
     const gmi = ready ? calcGmi(stats.mean) : null;
 
+    // Detect measurement timing bias (SMBG often skews before-meal, which can underestimate HbA1c)
+    let biasNote = null;
+    if (ready && windowRecords.length > 0) {
+      let beforeCnt = 0;
+      let afterCnt = 0;
+      for (const r of windowRecords) {
+        const grp = global.GlucoStorage.getTimingMeta(r.timing).group;
+        if (grp === 'before') beforeCnt++;
+        else if (grp === 'after') afterCnt++;
+      }
+      const total = windowRecords.length;
+      if (beforeCnt / total >= 0.70) {
+        biasNote = `食前の測定が${Math.round((beforeCnt / total) * 100)}%を占めています。食後ピークが少ないため、実測HbA1cより低めに出る可能性があります。`;
+      } else if (afterCnt / total >= 0.70) {
+        biasNote = `食後の測定が${Math.round((afterCnt / total) * 100)}%を占めています。実測HbA1cより高めに出る可能性があります。`;
+      }
+    }
+
     // Reference evaluation band for HbA1c (Japanese Diabetes Society general guide)
     let status = null;
     if (ready) {
@@ -211,6 +229,7 @@
       tir: stats.tir,
       confidence,
       status,
+      biasNote,
       startDate: new Date(earliestInWindow),
       endDate,
       isHistoricalAnchor: now - anchorTs > 7 * DAY_MS,
