@@ -486,6 +486,90 @@ button {
   padding: 10px 12px;
 }
 
+/* Android Clock Alarm Setup Modal */
+.alarm-dialog {
+  max-width: 400px;
+}
+
+.alarm-lead {
+  margin: 0 0 12px;
+  font-size: 13.5px;
+  color: var(--text-secondary);
+}
+
+.alarm-btn-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.alarm-link-btn {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 14px 16px;
+  border-radius: var(--radius-md);
+  border: 2px solid var(--accent);
+  background: var(--accent-soft);
+  color: var(--text);
+  text-decoration: none;
+  font-weight: 700;
+  transition: background 0.15s, border-color 0.15s, transform 0.08s;
+}
+
+.alarm-link-btn:active {
+  transform: scale(0.985);
+}
+
+.alarm-link-btn.is-opened {
+  border-color: var(--border-strong);
+  background: var(--surface-subtle);
+  color: var(--text-secondary);
+}
+
+.alarm-link-main {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.alarm-link-title {
+  font-size: 15.5px;
+  color: var(--accent-hover);
+}
+
+.alarm-link-btn.is-opened .alarm-link-title {
+  color: var(--text-secondary);
+}
+
+.alarm-link-sub {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.alarm-link-badge {
+  font-size: 12px;
+  font-weight: 700;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: #FFFFFF;
+  white-space: nowrap;
+}
+
+.alarm-link-btn.is-opened .alarm-link-badge {
+  background: #64748B;
+}
+
+.alarm-hint {
+  margin: 12px 0 0;
+  font-size: 12px;
+  color: var(--text-muted);
+  line-height: 1.45;
+}
+
 /* ==================== INPUT-FIRST HOME GRID ==================== */
 .home-grid {
   display: grid;
