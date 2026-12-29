@@ -414,8 +414,8 @@
 
     // Schedule / clear post-meal reminders (1h & 2h after before-meal records)
     const remResult = await handleRemindersAfterSave(rec);
-    if (remResult === 'scheduled_ntfy') {
-      showToast(`${glucoseVal} mg/dL（1h・2h後に強通知予約中…）`);
+    if (remResult === 'scheduled_push') {
+      showToast(`${glucoseVal} mg/dL（1h・2h後に通知予約中…）`);
     } else if (remResult === 'scheduled') {
       showToast(`${glucoseVal} mg/dL（1h・2h後にリマインド）`);
     } else if (remResult === 'completed') {
@@ -452,78 +452,134 @@
     await Storage.saveMeta('reminders', state.reminders).catch(() => {});
   }
 
-  function isNtfyReady() {
+  function isPushReady() {
     const s = state.settings;
     return Boolean(
-      s.ntfyEnabled &&
-      s.ntfyWorkerUrl &&
-      /^https:\/\//.test(s.ntfyWorkerUrl) &&
-      /^[A-Za-z0-9_-]{12,64}$/.test(s.ntfyTopic || '')
+      s.pushEnabled &&
+      s.pushWorkerUrl &&
+      /^https:\/\//.test(s.pushWorkerUrl)
     );
   }
 
-  function generateRandomTopic() {
-    const chars = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
-    let out = 'gluco_';
-    if (typeof crypto !== 'undefined' && crypto.getRandomValues) {
-      const buf = new Uint8Array(20);
-      crypto.getRandomValues(buf);
-      for (let i = 0; i < buf.length; i++) out += chars[buf[i] % chars.length];
-    } else {
-      for (let i = 0; i < 20; i++) out += chars[Math.floor(Math.random() * chars.length)];
-    }
+  function urlBase64ToUint8Array(base64String) {
+    const clean = String(base64String || '').replace(/-/g, '+').replace(/_/g, '/');
+    const padded = clean + '='.repeat((4 - (clean.length % 4)) % 4);
+    const raw = atob(padded);
+    const out = new Uint8Array(raw.length);
+    for (let i = 0; i < raw.length; i++) out[i] = raw.charCodeAt(i);
     return out;
   }
 
-  function buildNtfyHeaders() {
+  function buildPushHeaders(authKey) {
     const headers = { 'Content-Type': 'application/json' };
-    if (state.settings.ntfyAuthKey) {
-      headers['X-Auth-Key'] = state.settings.ntfyAuthKey;
-    }
+    const key = authKey !== undefined ? authKey : state.settings.pushAuthKey;
+    if (key) headers['X-Auth-Key'] = key;
     return headers;
   }
 
-  async function postNtfySchedule(item) {
-    const base = state.settings.ntfyWorkerUrl.replace(/\/+$/, '');
-    const res = await fetch(`${base}/schedule`, {
-      method: 'POST',
-      headers: buildNtfyHeaders(),
-      body: JSON.stringify({
-        topic: state.settings.ntfyTopic,
-        title: item.title,
-        message: item.message,
-        delaySec: item.delaySec,
-        priority: Number(state.settings.ntfyPriority) || 5,
-        click: item.click,
-        sequenceId: item.sequenceId,
-      }),
-    });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok || !data.ok) {
-      throw new Error(data.error || `HTTP ${res.status}`);
+  async function getExistingPushSubscription() {
+    if (!('serviceWorker' in navigator) || !('PushManager' in window)) return null;
+    try {
+      const reg = await navigator.serviceWorker.ready;
+      return await reg.pushManager.getSubscription();
+    } catch (_e) {
+      return null;
     }
-    return data.id || item.sequenceId || null;
   }
 
-  async function cancelNtfyReminders(list) {
-    if (!isNtfyReady()) return;
-    const base = state.settings.ntfyWorkerUrl.replace(/\/+$/, '');
+  async function ensurePushSubscription(workerUrl, authKey) {
+    if (!('serviceWorker' in navigator) || !('PushManager' in window) || typeof Notification === 'undefined') {
+      throw new Error('このブラウザはWeb Push通知に対応していません');
+    }
+    if (Notification.permission === 'default') {
+      const perm = await Notification.requestPermission();
+      updateNotifPermUI();
+      if (perm !== 'granted') {
+        throw new Error('通知の許可が必要です');
+      }
+    } else if (Notification.permission === 'denied') {
+      throw new Error('通知がブロックされています（Chromeのサイト設定で許可してください）');
+    }
+
+    const base = workerUrl.replace(/\/+$/, '');
+    const keyRes = await fetch(`${base}/vapid-public-key`, {
+      method: 'GET',
+      headers: buildPushHeaders(authKey),
+    });
+    const keyData = await keyRes.json().catch(() => ({}));
+    if (!keyRes.ok || !keyData.ok || !keyData.publicKey) {
+      throw new Error(keyData.error || `公開鍵取得エラー (HTTP ${keyRes.status})`);
+    }
+
+    const reg = await navigator.serviceWorker.ready;
+    const expectedKey = urlBase64ToUint8Array(keyData.publicKey);
+    let sub = await reg.pushManager.getSubscription();
+
+    // If existing subscription uses a different VAPID key, re-subscribe cleanly
+    if (sub && sub.options && sub.options.applicationServerKey) {
+      const cur = new Uint8Array(sub.options.applicationServerKey);
+      const same = cur.length === expectedKey.length && cur.every((b, i) => b === expectedKey[i]);
+      if (!same) {
+        await sub.unsubscribe().catch(() => {});
+        sub = null;
+      }
+    }
+
+    if (!sub) {
+      sub = await reg.pushManager.subscribe({
+        userVisibleOnly: true,
+        applicationServerKey: expectedKey,
+      });
+    }
+    return sub;
+  }
+
+  async function updatePushSubStatusUI() {
+    const el = $('pushSubStatus');
+    if (!el) return;
+    if (!('serviceWorker' in navigator) || !('PushManager' in window)) {
+      el.textContent = '購読状態：この環境はWeb Push未対応です';
+      return;
+    }
+    const sub = await getExistingPushSubscription();
+    if (sub && isPushReady()) {
+      el.textContent = '購読状態：有効（画面オフでも自動通知されます）';
+    } else if (sub) {
+      el.textContent = '購読状態：端末登録済み（上のチェックをONにして保存）';
+    } else {
+      el.textContent = '購読状態：未登録（「設定を保存＆有効化」を押してください）';
+    }
+  }
+
+  async function cancelPushReminders(list) {
+    if (!isPushReady()) return;
+    const base = state.settings.pushWorkerUrl.replace(/\/+$/, '');
     for (const r of list || []) {
-      if (!r || !r.ntfyMsgId) continue;
+      if (!r || !r.pushJobId) continue;
       fetch(`${base}/cancel`, {
         method: 'POST',
-        headers: buildNtfyHeaders(),
-        body: JSON.stringify({
-          topic: state.settings.ntfyTopic,
-          id: r.ntfyMsgId,
-        }),
+        headers: buildPushHeaders(),
+        body: JSON.stringify({ id: r.pushJobId }),
       }).catch(() => {});
     }
   }
 
-  async function scheduleNtfyForReminders(reminders) {
-    if (!isNtfyReady() || !Array.isArray(reminders) || reminders.length === 0) return;
-    const baseUrl = `${location.origin}${location.pathname}`;
+  async function schedulePushForReminders(reminders) {
+    if (!isPushReady() || !Array.isArray(reminders) || reminders.length === 0) return;
+    let sub;
+    try {
+      sub = await getExistingPushSubscription();
+      if (!sub) {
+        sub = await ensurePushSubscription(state.settings.pushWorkerUrl, state.settings.pushAuthKey);
+      }
+    } catch (err) {
+      console.warn('push subscription unavailable:', err);
+      showToast('通知購読が未完了です（「薬・設定」で有効化してください）');
+      return;
+    }
+
+    const base = state.settings.pushWorkerUrl.replace(/\/+$/, '');
+    const subJson = sub.toJSON();
     let okCount = 0;
     let failCount = 0;
 
@@ -533,18 +589,27 @@
       const targetLabel = Storage.getTimingMeta(r.targetTiming).label;
       const seqId = `gl_${String(r.id).replace(/[^A-Za-z0-9_-]/g, '').slice(0, 24)}`;
       try {
-        const msgId = await postNtfySchedule({
-          title: `血糖測定（${targetLabel} ${r.offsetHours}時間後）`,
-          message: `食後${r.offsetHours}時間の測定時刻です。タップして「${targetLabel}」を記録しましょう。`,
-          delaySec,
-          click: `${baseUrl}?timing=${encodeURIComponent(r.targetTiming)}`,
-          sequenceId: seqId,
+        const res = await fetch(`${base}/schedule`, {
+          method: 'POST',
+          headers: buildPushHeaders(),
+          body: JSON.stringify({
+            subscription: subJson,
+            title: `血糖測定（${targetLabel} ${r.offsetHours}時間後）`,
+            message: `食後${r.offsetHours}時間の測定時刻です。タップして「${targetLabel}」を記録しましょう。`,
+            delaySec,
+            targetTiming: r.targetTiming,
+            sequenceId: seqId,
+          }),
         });
-        r.ntfyMsgId = msgId;
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data.ok) {
+          throw new Error(data.error || `HTTP ${res.status}`);
+        }
+        r.pushJobId = data.id || seqId;
         okCount++;
       } catch (err) {
         failCount++;
-        console.warn('ntfy schedule failed:', err);
+        console.warn('push schedule failed:', err);
       }
     }
 
@@ -552,10 +617,10 @@
       await saveReminders();
       renderReminderBar();
       showToast(failCount === 0
-        ? `自動強通知を${okCount}件セットしました ✓`
-        : `強通知を${okCount}件セット（${failCount}件失敗）`);
+        ? `自動プッシュ通知を${okCount}件予約しました ✓`
+        : `通知を${okCount}件予約（${failCount}件失敗）`);
     } else if (failCount > 0) {
-      showToast('強通知の予約に失敗しました（ネット接続やWorker設定を確認）');
+      showToast('通知予約に失敗しました（ネット接続やWorker設定を確認）');
     }
   }
 
@@ -580,24 +645,24 @@
             dueTs,
             notified: false,
             dismissed: false,
-            ntfyMsgId: null,
+            pushJobId: null,
           });
         }
       }
       if (next.length === 0) return 'none';
-      if (previous.length > 0) cancelNtfyReminders(previous);
+      if (previous.length > 0) cancelPushReminders(previous);
       state.reminders = next;
       await saveReminders();
       renderReminderBar();
 
-      if (isNtfyReady()) {
-        scheduleNtfyForReminders(state.reminders);
-        return 'scheduled_ntfy';
+      if (isPushReady()) {
+        schedulePushForReminders(state.reminders);
+        return 'scheduled_push';
       }
       return 'scheduled';
     }
 
-    // 2. Post-meal record -> auto-complete matching reminder(s) & cancel scheduled ntfy
+    // 2. Post-meal record -> auto-complete matching reminder(s) & cancel scheduled push
     const active = getActiveReminders();
     if (active.length > 0 && (rec.timing === 'breakfast_after' || rec.timing === 'lunch_after' || rec.timing === 'dinner_after')) {
       const toCancel = [];
@@ -614,7 +679,7 @@
         }
       }
       if (changed) {
-        if (toCancel.length > 0) cancelNtfyReminders(toCancel);
+        if (toCancel.length > 0) cancelPushReminders(toCancel);
         await saveReminders();
         renderReminderBar();
         return 'completed';
@@ -1260,11 +1325,10 @@
     $('setHba1cAnchor').value = state.settings.hba1cAnchor || 'latest';
     if ($('setReminderEnabled')) $('setReminderEnabled').checked = Boolean(state.settings.postMealReminderEnabled);
     if ($('setReminderSound')) $('setReminderSound').checked = Boolean(state.settings.postMealReminderSound);
-    if ($('setNtfyEnabled')) $('setNtfyEnabled').checked = Boolean(state.settings.ntfyEnabled);
-    if ($('setNtfyWorkerUrl')) $('setNtfyWorkerUrl').value = state.settings.ntfyWorkerUrl || '';
-    if ($('setNtfyTopic')) $('setNtfyTopic').value = state.settings.ntfyTopic || '';
-    if ($('setNtfyAuthKey')) $('setNtfyAuthKey').value = state.settings.ntfyAuthKey || '';
-    if ($('setNtfyPriority')) $('setNtfyPriority').value = String(state.settings.ntfyPriority || 5);
+    if ($('setPushEnabled')) $('setPushEnabled').checked = Boolean(state.settings.pushEnabled);
+    if ($('setPushWorkerUrl')) $('setPushWorkerUrl').value = state.settings.pushWorkerUrl || '';
+    if ($('setPushAuthKey')) $('setPushAuthKey').value = state.settings.pushAuthKey || '';
+    updatePushSubStatusUI();
     updateNotifPermUI();
   }
 
@@ -1672,7 +1736,7 @@
   }
 
   function exportJsonBackup() {
-    const safeSettings = { ...state.settings, ntfyAuthKey: '' };
+    const safeSettings = { ...state.settings, pushAuthKey: '' };
     const payload = {
       version: 1,
       exportedAt: new Date().toISOString(),
@@ -1802,7 +1866,7 @@
           return;
         }
         if (ev.target.closest('[data-rem-clear]')) {
-          cancelNtfyReminders(state.reminders);
+          cancelPushReminders(state.reminders);
           state.reminders = [];
           await saveReminders();
           renderReminderBar();
@@ -1820,89 +1884,90 @@
         showToast(remEnabled.checked ? '食後リマインダーを有効にしました' : '食後リマインダーを無効にしました');
       });
     }
-    const genTopicBtn = $('genNtfyTopicBtn');
-    if (genTopicBtn) {
-      genTopicBtn.addEventListener('click', () => {
-        $('setNtfyTopic').value = generateRandomTopic();
-        showToast('ランダムなトピック名を生成しました');
-      });
-    }
-    const copyTopicBtn = $('copyNtfyTopicBtn');
-    if (copyTopicBtn) {
-      copyTopicBtn.addEventListener('click', async () => {
-        const t = $('setNtfyTopic').value.trim();
-        if (!t) {
-          showToast('先に「自動生成」かトピック名を入力してください');
+    const savePushBtn = $('savePushSettingsBtn');
+    if (savePushBtn) {
+      savePushBtn.addEventListener('click', async () => {
+        const enabled = $('setPushEnabled').checked;
+        const workerUrl = $('setPushWorkerUrl').value.trim().replace(/\/+$/, '');
+        const authKey = $('setPushAuthKey').value.trim();
+
+        if (enabled && !/^https:\/\/[a-zA-Z0-9.-]+(?::\d+)?(?:\/[^\s]*)?$/.test(workerUrl)) {
+          showToast('中継Worker URLは https:// から始まる正しいURLを入力してください');
           return;
         }
+
+        savePushBtn.disabled = true;
         try {
-          await navigator.clipboard.writeText(t);
-          showToast('トピック名をコピーしました');
-        } catch (_e) {
-          $('setNtfyTopic').select();
-          showToast('テキストを選択しました（長押しでコピー）');
+          if (enabled) {
+            await ensurePushSubscription(workerUrl, authKey);
+          }
+          state.settings = Storage.normalizeSettings({
+            ...state.settings,
+            pushEnabled: enabled,
+            pushWorkerUrl: workerUrl,
+            pushAuthKey: authKey,
+          });
+          await Storage.saveMeta('settings', state.settings).catch(() => {});
+          renderSettingsView();
+          showToast(enabled ? '自動プッシュ通知を有効化しました ✓' : '設定を保存しました');
+        } catch (err) {
+          showToast('有効化失敗: ' + (err.message || err));
+        } finally {
+          savePushBtn.disabled = false;
         }
       });
     }
-    const saveNtfyBtn = $('saveNtfySettingsBtn');
-    if (saveNtfyBtn) {
-      saveNtfyBtn.addEventListener('click', async () => {
-        const enabled = $('setNtfyEnabled').checked;
-        const workerUrl = $('setNtfyWorkerUrl').value.trim().replace(/\/+$/, '');
-        const topic = $('setNtfyTopic').value.trim();
-        const authKey = $('setNtfyAuthKey').value.trim();
-        const priority = Number($('setNtfyPriority').value) || 5;
-
-        if (enabled) {
-          if (!/^https:\/\/[a-zA-Z0-9.-]+(?::\d+)?(?:\/[^\s]*)?$/.test(workerUrl)) {
-            showToast('中継Worker URLは https:// から始まる正しいURLを入力してください');
-            return;
-          }
-          if (!/^[A-Za-z0-9_-]{12,64}$/.test(topic)) {
-            showToast('トピック名は英数字・ハイフン・アンダースコア12〜64文字で入力してください');
-            return;
-          }
-        }
-
-        state.settings = Storage.normalizeSettings({
-          ...state.settings,
-          ntfyEnabled: enabled,
-          ntfyWorkerUrl: workerUrl,
-          ntfyTopic: topic,
-          ntfyAuthKey: authKey,
-          ntfyPriority: priority,
-        });
-        await Storage.saveMeta('settings', state.settings).catch(() => {});
-        renderSettingsView();
-        renderReminderBar();
-        showToast(enabled ? 'ntfy 自動強通知を保存して有効化しました' : 'ntfy設定を保存しました');
-      });
-    }
-    const testNtfyBtn = $('testNtfyBtn');
-    if (testNtfyBtn) {
-      testNtfyBtn.addEventListener('click', async () => {
-        const workerUrl = $('setNtfyWorkerUrl').value.trim().replace(/\/+$/, '');
-        const topic = $('setNtfyTopic').value.trim();
-        const authKey = $('setNtfyAuthKey').value.trim();
-        const priority = Number($('setNtfyPriority').value) || 5;
-        if (!/^https:\/\//.test(workerUrl) || !/^[A-Za-z0-9_-]{12,64}$/.test(topic)) {
-          showToast('先に中継Worker URLとトピック名を入力してください');
+    const testPushNowBtn = $('testPushNowBtn');
+    if (testPushNowBtn) {
+      testPushNowBtn.addEventListener('click', async () => {
+        const workerUrl = $('setPushWorkerUrl').value.trim().replace(/\/+$/, '');
+        const authKey = $('setPushAuthKey').value.trim();
+        if (!/^https:\/\//.test(workerUrl)) {
+          showToast('先に中継Worker URLを入力してください');
           return;
         }
-        testNtfyBtn.disabled = true;
+        testPushNowBtn.disabled = true;
         try {
-          const headers = { 'Content-Type': 'application/json' };
-          if (authKey) headers['X-Auth-Key'] = authKey;
+          const sub = await ensurePushSubscription(workerUrl, authKey);
+          const res = await fetch(`${workerUrl}/test`, {
+            method: 'POST',
+            headers: buildPushHeaders(authKey),
+            body: JSON.stringify({ subscription: sub.toJSON() }),
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok || !data.ok) {
+            throw new Error(data.error || `HTTP ${res.status}`);
+          }
+          updatePushSubStatusUI();
+          showToast('即時テスト通知を送信しました！通知欄をご確認ください');
+        } catch (err) {
+          showToast('送信失敗: ' + (err.message || err));
+        } finally {
+          testPushNowBtn.disabled = false;
+        }
+      });
+    }
+    const testPushDelayBtn = $('testPushDelayBtn');
+    if (testPushDelayBtn) {
+      testPushDelayBtn.addEventListener('click', async () => {
+        const workerUrl = $('setPushWorkerUrl').value.trim().replace(/\/+$/, '');
+        const authKey = $('setPushAuthKey').value.trim();
+        if (!/^https:\/\//.test(workerUrl)) {
+          showToast('先に中継Worker URLを入力してください');
+          return;
+        }
+        testPushDelayBtn.disabled = true;
+        try {
+          const sub = await ensurePushSubscription(workerUrl, authKey);
           const res = await fetch(`${workerUrl}/schedule`, {
             method: 'POST',
-            headers,
+            headers: buildPushHeaders(authKey),
             body: JSON.stringify({
-              topic,
-              title: 'テスト通知（血糖ログ）',
-              message: '画面オフのまま10秒後に届けば設定完了です！',
-              delaySec: 10,
-              priority,
-              click: `${location.origin}${location.pathname}?timing=lunch_after`,
+              subscription: sub.toJSON(),
+              title: '予約テスト通知（血糖ログ）',
+              message: '画面オフのまま約1分後に届けばCron配信も完璧です！',
+              delaySec: 45,
+              targetTiming: 'lunch_after',
               sequenceId: `gl_test_${Date.now().toString(36)}`,
             }),
           });
@@ -1910,11 +1975,12 @@
           if (!res.ok || !data.ok) {
             throw new Error(data.error || `HTTP ${res.status}`);
           }
-          showToast('10秒後にテスト通知を予約しました！画面をロックしてお待ちください');
+          updatePushSubStatusUI();
+          showToast('約1分後に予約しました！画面をロックしてお待ちください');
         } catch (err) {
-          showToast('送信失敗: ' + (err.message || err));
+          showToast('予約失敗: ' + (err.message || err));
         } finally {
-          testNtfyBtn.disabled = false;
+          testPushDelayBtn.disabled = false;
         }
       });
     }
