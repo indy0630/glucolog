@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self';">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self' https://*.workers.dev; object-src 'none'; base-uri 'self'; form-action 'self';">
   <meta name="theme-color" content="#0F766E">
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
@@ -13,7 +13,7 @@
   <link rel="manifest" href="manifest.json">
   <link rel="icon" type="image/png" sizes="192x192" href="assets/icon-192.png">
   <link rel="apple-touch-icon" href="assets/icon-192.png">
-  <link rel="stylesheet" href="css/style.css?v=14">
+  <link rel="stylesheet" href="css/style.css?v=15">
 </head>
 <body>
   <div class="app-shell">
@@ -463,10 +463,46 @@
                 <div class="setting-row">
                   <label for="setClockMode">通知連携の方式</label>
                   <select id="setClockMode" class="select-input">
-                    <option value="calendar">カレンダー連携（確実・推奨）</option>
+                    <option value="ntfy">自動プッシュ通知（ntfy・完全自動）</option>
+                    <option value="calendar">カレンダー連携（.ics / Web）</option>
                     <option value="alarm">Android時計アラーム（機種依存）</option>
                     <option value="timer">Android時計タイマー（機種依存）</option>
                   </select>
+                </div>
+                <div class="ntfy-config-box" id="ntfyConfigBox">
+                  <label class="checkbox-row">
+                    <input type="checkbox" id="setNtfyEnabled">
+                    <span>ntfy 自動強通知を有効にする（保存するだけで自動予約）</span>
+                  </label>
+                  <div class="field-group compact-ntfy-field">
+                    <label class="field-label" for="setNtfyWorkerUrl">中継Worker URL（https://〜.workers.dev）</label>
+                    <input type="url" id="setNtfyWorkerUrl" class="text-input full-width" placeholder="https://glucolog-notify.xxxxx.workers.dev" maxlength="200">
+                  </div>
+                  <div class="field-group compact-ntfy-field">
+                    <label class="field-label" for="setNtfyTopic">トピック名（ntfyアプリに登録するID）</label>
+                    <div class="ntfy-topic-row">
+                      <input type="text" id="setNtfyTopic" class="text-input" placeholder="英数字12〜64文字" maxlength="64">
+                      <button type="button" class="btn btn-outline btn-sm" id="genNtfyTopicBtn">自動生成</button>
+                      <button type="button" class="btn btn-outline btn-sm" id="copyNtfyTopicBtn">コピー</button>
+                    </div>
+                  </div>
+                  <div class="field-group compact-ntfy-field">
+                    <label class="field-label" for="setNtfyAuthKey">認証キー（任意・WorkerでAUTH_KEY設定時）</label>
+                    <input type="password" id="setNtfyAuthKey" class="text-input full-width" placeholder="未設定なら空欄" maxlength="128" autocomplete="off">
+                  </div>
+                  <div class="setting-row">
+                    <label for="setNtfyPriority">通知の強さ</label>
+                    <select id="setNtfyPriority" class="select-input">
+                      <option value="5">最大（urgent・音＆バイブ強）</option>
+                      <option value="4">高（high）</option>
+                      <option value="3">標準（default）</option>
+                    </select>
+                  </div>
+                  <div class="data-actions-row">
+                    <button type="button" class="btn btn-primary btn-sm" id="saveNtfySettingsBtn">ntfy設定を保存</button>
+                    <button type="button" class="btn btn-outline btn-sm" id="testNtfyBtn">10秒後にテスト通知</button>
+                  </div>
+                  <p class="medical-note">※血糖値・お薬名・メモは一切送信しません（固定文言とトピック名のみ）。食後記録を入れると予約済み通知も自動でキャンセルされます。</p>
                 </div>
                 <label class="checkbox-row">
                   <input type="checkbox" id="setReminderSound" checked>
@@ -678,11 +714,11 @@
   <!-- Toast Notification -->
   <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
 
-  <script src="js/storage.js?v=14" defer></script>
-  <script src="js/hba1c.js?v=14" defer></script>
-  <script src="js/xlsx-parser.js?v=14" defer></script>
-  <script src="js/xlsx-exporter.js?v=14" defer></script>
-  <script src="js/charts.js?v=14" defer></script>
-  <script src="js/app.js?v=14" defer></script>
+  <script src="js/storage.js?v=15" defer></script>
+  <script src="js/hba1c.js?v=15" defer></script>
+  <script src="js/xlsx-parser.js?v=15" defer></script>
+  <script src="js/xlsx-exporter.js?v=15" defer></script>
+  <script src="js/charts.js?v=15" defer></script>
+  <script src="js/app.js?v=15" defer></script>
 </body>
 </html>
