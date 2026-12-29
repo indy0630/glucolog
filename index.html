@@ -13,7 +13,7 @@
   <link rel="manifest" href="manifest.json">
   <link rel="icon" type="image/png" sizes="192x192" href="assets/icon-192.png">
   <link rel="apple-touch-icon" href="assets/icon-192.png">
-  <link rel="stylesheet" href="css/style.css?v=15">
+  <link rel="stylesheet" href="css/style.css?v=17">
 </head>
 <body>
   <div class="app-shell">
@@ -437,9 +437,9 @@
                   <label for="setVeryHigh">高めライン (mg/dL 超)</label>
                   <input type="number" id="setVeryHigh" class="text-input num-input" min="140" max="300" step="5">
                 </div>
-                <div class="setting-row">
+                <div class="setting-row setting-row-stack">
                   <label for="setHba1cAnchor">推定HbA1cの算出基準日</label>
-                  <select id="setHba1cAnchor" class="select-input">
+                  <select id="setHba1cAnchor" class="select-input full-width">
                     <option value="latest">最新の記録日から遡る（推奨）</option>
                     <option value="today">今日の日付から遡る</option>
                   </select>
@@ -450,29 +450,16 @@
 
             <div class="card">
               <h2 class="card-title">食後測定リマインダー</h2>
-              <p class="card-sub">食前の血糖値を記録すると、1時間後・2時間後にタイマーを自動セットします</p>
+              <p class="card-sub">食前の血糖値を記録すると、1時間後・2時間後に自動でリマインドします</p>
               <div class="reminder-settings">
                 <label class="checkbox-row">
                   <input type="checkbox" id="setReminderEnabled" checked>
-                  <span>食前記録で1時間後・2時間後タイマーを自動セット</span>
+                  <span>食前記録で1時間後・2時間後リマインダーを自動セット</span>
                 </label>
-                <label class="checkbox-row">
-                  <input type="checkbox" id="setAlarmPrompt" checked>
-                  <span>保存直後にカレンダー通知／アラーム登録画面を表示</span>
-                </label>
-                <div class="setting-row">
-                  <label for="setClockMode">通知連携の方式</label>
-                  <select id="setClockMode" class="select-input">
-                    <option value="ntfy">自動プッシュ通知（ntfy・完全自動）</option>
-                    <option value="calendar">カレンダー連携（.ics / Web）</option>
-                    <option value="alarm">Android時計アラーム（機種依存）</option>
-                    <option value="timer">Android時計タイマー（機種依存）</option>
-                  </select>
-                </div>
                 <div class="ntfy-config-box" id="ntfyConfigBox">
                   <label class="checkbox-row">
                     <input type="checkbox" id="setNtfyEnabled">
-                    <span>ntfy 自動強通知を有効にする（保存するだけで自動予約）</span>
+                    <span>自動プッシュ通知を有効にする（ntfy・画面オフでも届く）</span>
                   </label>
                   <div class="field-group compact-ntfy-field">
                     <label class="field-label" for="setNtfyWorkerUrl">中継Worker URL（https://〜.workers.dev）</label>
@@ -490,9 +477,9 @@
                     <label class="field-label" for="setNtfyAuthKey">認証キー（任意・WorkerでAUTH_KEY設定時）</label>
                     <input type="password" id="setNtfyAuthKey" class="text-input full-width" placeholder="未設定なら空欄" maxlength="128" autocomplete="off">
                   </div>
-                  <div class="setting-row">
+                  <div class="setting-row setting-row-stack">
                     <label for="setNtfyPriority">通知の強さ</label>
-                    <select id="setNtfyPriority" class="select-input">
+                    <select id="setNtfyPriority" class="select-input full-width">
                       <option value="5">最大（urgent・音＆バイブ強）</option>
                       <option value="4">高（high）</option>
                       <option value="3">標準（default）</option>
@@ -515,7 +502,7 @@
                     <button type="button" class="btn btn-outline btn-sm" id="testNotifBtn">テスト通知</button>
                   </div>
                 </div>
-                <p class="medical-note">※Googleカレンダー連携なら画面オフ・アプリ終了中でも確実に通知が届き、過去の予定も自動で流れるため一覧が汚れません。</p>
+                <p class="medical-note">※ブラウザ通知はAndroidの省電力機能で止まる場合があるため補助としてお使いください。確実な通知には上の自動プッシュ通知（ntfy）がおすすめです。</p>
               </div>
             </div>
 
@@ -693,32 +680,14 @@
     </div>
   </div>
 
-  <!-- ==================== MODAL: POST-MEAL CALENDAR / ALARM SETUP ==================== -->
-  <div class="modal-backdrop" id="alarmModal" hidden>
-    <div class="modal-dialog alarm-dialog" role="dialog" aria-modal="true" aria-labelledby="alarmModalTitle">
-      <div class="modal-head">
-        <h2 class="modal-title" id="alarmModalTitle">📅 食後通知を追加</h2>
-        <button type="button" class="icon-close" data-close-modal="alarmModal" aria-label="閉じる">×</button>
-      </div>
-      <div class="modal-body">
-        <p class="alarm-lead" id="alarmModalLead">カレンダーに追加すると、画面オフでも確実に通知が届き、過去の予定も自動で整理されます。</p>
-        <div class="alarm-btn-list" id="alarmBtnList"></div>
-        <p class="alarm-hint" id="alarmHint"></p>
-      </div>
-      <div class="modal-foot">
-        <button type="button" class="btn btn-outline btn-block" data-close-modal="alarmModal">閉じる</button>
-      </div>
-    </div>
-  </div>
-
   <!-- Toast Notification -->
   <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
 
-  <script src="js/storage.js?v=15" defer></script>
-  <script src="js/hba1c.js?v=15" defer></script>
-  <script src="js/xlsx-parser.js?v=15" defer></script>
-  <script src="js/xlsx-exporter.js?v=15" defer></script>
-  <script src="js/charts.js?v=15" defer></script>
-  <script src="js/app.js?v=15" defer></script>
+  <script src="js/storage.js?v=17" defer></script>
+  <script src="js/hba1c.js?v=17" defer></script>
+  <script src="js/xlsx-parser.js?v=17" defer></script>
+  <script src="js/xlsx-exporter.js?v=17" defer></script>
+  <script src="js/charts.js?v=17" defer></script>
+  <script src="js/app.js?v=17" defer></script>
 </body>
 </html>
