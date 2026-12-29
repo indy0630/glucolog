@@ -486,6 +486,31 @@ button {
   padding: 10px 12px;
 }
 
+.ntfy-config-box {
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 11px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.compact-ntfy-field {
+  margin-bottom: 0;
+}
+
+.ntfy-topic-row {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.ntfy-topic-row > input {
+  flex: 1 1 140px;
+  min-width: 0;
+}
+
 /* Android Clock Alarm Setup Modal */
 .alarm-dialog {
   max-width: 400px;
