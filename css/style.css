@@ -563,6 +563,31 @@ button {
   background: #64748B;
 }
 
+.alarm-link-btn.is-secondary {
+  border-width: 1.5px;
+  border-color: var(--border-strong);
+  background: var(--surface);
+  padding: 11px 14px;
+}
+
+.alarm-link-btn.is-secondary .alarm-link-title {
+  font-size: 14.5px;
+  color: var(--text);
+}
+
+.alarm-link-btn.is-secondary .alarm-link-badge {
+  background: var(--surface-subtle);
+  color: var(--accent);
+  border: 1px solid #B7DDD5;
+}
+
+.alarm-or-divider {
+  text-align: center;
+  font-size: 11.5px;
+  color: var(--text-muted);
+  margin: 2px 0;
+}
+
 .alarm-hint {
   margin: 12px 0 0;
   font-size: 12px;
