@@ -1,14 +1,14 @@
-const CACHE_NAME = 'glucolog-v10';
+const CACHE_NAME = 'glucolog-v11';
 const ASSETS = [
   './',
   './index.html',
-  './css/style.css',
-  './js/storage.js',
-  './js/hba1c.js',
-  './js/xlsx-parser.js',
-  './js/xlsx-exporter.js',
-  './js/charts.js',
-  './js/app.js',
+  './css/style.css?v=11',
+  './js/storage.js?v=11',
+  './js/hba1c.js?v=11',
+  './js/xlsx-parser.js?v=11',
+  './js/xlsx-exporter.js?v=11',
+  './js/charts.js?v=11',
+  './js/app.js?v=11',
   './manifest.json',
   './assets/icon.svg',
   './assets/icon-192.png',
@@ -31,9 +31,9 @@ self.addEventListener('activate', (event) => {
 
 self.addEventListener('fetch', (event) => {
   if (event.request.method !== 'GET') return;
-  // Network-first so local/PWA updates apply immediately, with offline cache fallback
+  // Network-first (bypass stale HTTP cache) with offline cache fallback
   event.respondWith(
-    fetch(event.request)
+    fetch(event.request, { cache: 'no-cache' })
       .then((res) => {
         if (res && res.ok) {
           const clone = res.clone();
