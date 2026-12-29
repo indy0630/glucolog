@@ -13,7 +13,7 @@
   <link rel="manifest" href="manifest.json">
   <link rel="icon" type="image/png" sizes="192x192" href="assets/icon-192.png">
   <link rel="apple-touch-icon" href="assets/icon-192.png">
-  <link rel="stylesheet" href="css/style.css?v=12">
+  <link rel="stylesheet" href="css/style.css?v=13">
 </head>
 <body>
   <div class="app-shell">
@@ -458,8 +458,15 @@
                 </label>
                 <label class="checkbox-row">
                   <input type="checkbox" id="setAlarmPrompt" checked>
-                  <span>保存直後にAndroid「時計」アラーム登録ボタンを表示</span>
+                  <span>保存直後にAndroid「時計」のタイマー/アラーム登録を表示</span>
                 </label>
+                <div class="setting-row">
+                  <label for="setClockMode">時計アプリのセット方式</label>
+                  <select id="setClockMode" class="select-input">
+                    <option value="timer">タイマー（裏で開始・推奨）</option>
+                    <option value="alarm">アラーム（時刻指定）</option>
+                  </select>
+                </div>
                 <label class="checkbox-row">
                   <input type="checkbox" id="setReminderSound" checked>
                   <span>アプリ表示中の通知時にチャイム音を鳴らす</span>
@@ -670,11 +677,11 @@
   <!-- Toast Notification -->
   <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
 
-  <script src="js/storage.js?v=12" defer></script>
-  <script src="js/hba1c.js?v=12" defer></script>
-  <script src="js/xlsx-parser.js?v=12" defer></script>
-  <script src="js/xlsx-exporter.js?v=12" defer></script>
-  <script src="js/charts.js?v=12" defer></script>
-  <script src="js/app.js?v=12" defer></script>
+  <script src="js/storage.js?v=13" defer></script>
+  <script src="js/hba1c.js?v=13" defer></script>
+  <script src="js/xlsx-parser.js?v=13" defer></script>
+  <script src="js/xlsx-exporter.js?v=13" defer></script>
+  <script src="js/charts.js?v=13" defer></script>
+  <script src="js/app.js?v=13" defer></script>
 </body>
 </html>
