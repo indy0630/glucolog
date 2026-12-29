@@ -21,7 +21,7 @@
     postMealReminderEnabled: true,
     postMealReminderSound: true,
     postMealAlarmPrompt: true,
-    postMealClockMode: 'timer', // 'timer' | 'alarm'
+    postMealClockMode: 'calendar', // 'calendar' | 'alarm' | 'timer'
   };
 
   function safeHexColor(color, fallback) {
@@ -55,7 +55,9 @@
       postMealReminderEnabled: src.postMealReminderEnabled !== undefined ? Boolean(src.postMealReminderEnabled) : DEFAULT_SETTINGS.postMealReminderEnabled,
       postMealReminderSound: src.postMealReminderSound !== undefined ? Boolean(src.postMealReminderSound) : DEFAULT_SETTINGS.postMealReminderSound,
       postMealAlarmPrompt: src.postMealAlarmPrompt !== undefined ? Boolean(src.postMealAlarmPrompt) : DEFAULT_SETTINGS.postMealAlarmPrompt,
-      postMealClockMode: src.postMealClockMode === 'alarm' ? 'alarm' : 'timer',
+      postMealClockMode: ['calendar', 'alarm', 'timer'].includes(src.postMealClockMode)
+        ? src.postMealClockMode
+        : 'calendar',
     };
   }
 

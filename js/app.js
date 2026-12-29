@@ -592,19 +592,95 @@
     renderReminderBar();
   }
 
+  function formatIcsDateUtc(ts) {
+    const d = new Date(ts);
+    return (
+      `${d.getUTCFullYear()}${pad2(d.getUTCMonth() + 1)}${pad2(d.getUTCDate())}` +
+      `T${pad2(d.getUTCHours())}${pad2(d.getUTCMinutes())}${pad2(d.getUTCSeconds())}Z`
+    );
+  }
+
+  function escapeIcsText(str) {
+    return String(str == null ? '' : str)
+      .replace(/\\/g, '\\\\')
+      .replace(/\r?\n/g, '\\n')
+      .replace(/,/g, '\\,')
+      .replace(/;/g, '\\;');
+  }
+
+  function buildGoogleCalendarUrl(dueTs, title, details) {
+    // 5-minute event ending shortly after the due time (no health values included)
+    const startUtc = formatIcsDateUtc(dueTs);
+    const endUtc = formatIcsDateUtc(dueTs + 5 * 60000);
+    const params = new URLSearchParams({
+      action: 'TEMPLATE',
+      text: title,
+      dates: `${startUtc}/${endUtc}`,
+      details: details || '血糖ログからの食後測定リマインダー',
+    });
+    return `https://calendar.google.com/calendar/render?${params.toString()}`;
+  }
+
+  function buildPostMealIcsContent(reminders) {
+    const nowStamp = formatIcsDateUtc(Date.now());
+    const lines = [
+      'BEGIN:VCALENDAR',
+      'VERSION:2.0',
+      'PRODID:-//GlucoLog//PostMealReminder//JA',
+      'CALSCALE:GREGORIAN',
+      'METHOD:PUBLISH',
+    ];
+    for (const r of reminders) {
+      const targetLabel = Storage.getTimingMeta(r.targetTiming).label;
+      const summary = `血糖測定（${targetLabel} ${r.offsetHours}時間後）`;
+      const desc = `血糖ログの食後測定リマインダーです。「${targetLabel}」で記録しましょう。`;
+      const uid = `glucolog-${r.id}@local`;
+      lines.push(
+        'BEGIN:VEVENT',
+        `UID:${uid}`,
+        `DTSTAMP:${nowStamp}`,
+        `DTSTART:${formatIcsDateUtc(r.dueTs)}`,
+        `DTEND:${formatIcsDateUtc(r.dueTs + 5 * 60000)}`,
+        `SUMMARY:${escapeIcsText(summary)}`,
+        `DESCRIPTION:${escapeIcsText(desc)}`,
+        'BEGIN:VALARM',
+        'ACTION:DISPLAY',
+        `DESCRIPTION:${escapeIcsText(summary)}`,
+        'TRIGGER:PT0S',
+        'END:VALARM',
+        'END:VEVENT'
+      );
+    }
+    lines.push('END:VCALENDAR');
+    return lines.join('\r\n') + '\r\n';
+  }
+
+  function downloadPostMealIcs() {
+    const list = getActiveReminders()
+      .filter((r) => !r.dismissed && r.dueTs > Date.now() - 60000)
+      .sort((a, b) => a.dueTs - b.dueTs);
+    if (list.length === 0) {
+      showToast('有効な食後リマインダーがありません');
+      return;
+    }
+    const ics = buildPostMealIcsContent(list);
+    downloadBlob(ics, `血糖測定リマインダー_${toDateInputValue(new Date())}.ics`, 'text/calendar;charset=utf-8');
+    showToast(`${list.length}件の通知付きカレンダー(.ics)を出力しました`);
+  }
+
   function buildAndroidAlarmIntentUrl(dueTs, label) {
     const d = new Date(dueTs);
     const hour = d.getHours();
     const minutes = d.getMinutes();
     const msg = encodeURIComponent(String(label || '食後血糖測定'));
-    return `intent:#Intent;action=android.intent.action.SET_ALARM;i.android.intent.extra.alarm.HOUR=${hour};i.android.intent.extra.alarm.MINUTES=${minutes};S.android.intent.extra.alarm.MESSAGE=${msg};end`;
+    return `intent:#Intent;action=android.intent.action.SET_ALARM;package=com.google.android.deskclock;i.android.intent.extra.alarm.HOUR=${hour};i.android.intent.extra.alarm.MINUTES=${minutes};S.android.intent.extra.alarm.MESSAGE=${msg};B.android.intent.extra.alarm.SKIP_UI=false;end`;
   }
 
   function buildAndroidTimerIntentUrl(dueTs, label) {
     // Android AlarmClock.ACTION_SET_TIMER uses the extra.alarm.* constant names
     const lengthSec = Math.max(60, Math.min(86400, Math.round((dueTs - Date.now()) / 1000)));
     const msg = encodeURIComponent(String(label || '食後血糖測定'));
-    return `intent:#Intent;action=android.intent.action.SET_TIMER;i.android.intent.extra.alarm.LENGTH=${lengthSec};S.android.intent.extra.alarm.MESSAGE=${msg};B.android.intent.extra.alarm.SKIP_UI=true;end`;
+    return `intent:#Intent;action=android.intent.action.SET_TIMER;package=com.google.android.deskclock;i.android.intent.extra.alarm.LENGTH=${lengthSec};S.android.intent.extra.alarm.MESSAGE=${msg};B.android.intent.extra.alarm.SKIP_UI=false;end`;
   }
 
   function openAlarmModal(reminders) {
@@ -614,13 +690,70 @@
     if (list.length === 0) return;
 
     const targetLabel = Storage.getTimingMeta(list[0].targetTiming).label;
+    const mode = state.settings.postMealClockMode || 'calendar';
     const isAndroid = /Android/i.test(navigator.userAgent || '');
-    const isTimer = state.settings.postMealClockMode !== 'alarm';
 
+    if (mode === 'calendar') {
+      $('alarmModalTitle').textContent = '📅 食後カレンダー通知を追加';
+      $('alarmModalLead').textContent = `「${targetLabel}」の予定をカレンダーに追加すると、画面オフでも確実に通知され、過去の予定も自動で整理されます。`;
+
+      const timesPreview = list
+        .map((r) => {
+          const d = new Date(r.dueTs);
+          return `${r.offsetHours}h後 ${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+        })
+        .join(' / ');
+
+      const gcalLinks = list
+        .map((r) => {
+          const d = new Date(r.dueTs);
+          const clockStr = `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+          const msgText = `血糖測定（${targetLabel} ${r.offsetHours}時間後）`;
+          const href = buildGoogleCalendarUrl(r.dueTs, msgText, `血糖ログのリマインダーです。「${targetLabel}」で記録しましょう。`);
+          return `
+            <a class="alarm-link-btn is-secondary" href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer" data-alarm-link="1">
+              <span class="alarm-link-main">
+                <span class="alarm-link-title">${r.offsetHours}時間後（${clockStr}）を追加</span>
+                <span class="alarm-link-sub">Googleカレンダーで直接開く</span>
+              </span>
+              <span class="alarm-link-badge">開く</span>
+            </a>
+          `;
+        })
+        .join('');
+
+      $('alarmBtnList').innerHTML = `
+        <button type="button" class="alarm-link-btn" id="downloadIcsBtn" style="width:100%;text-align:left;">
+          <span class="alarm-link-main">
+            <span class="alarm-link-title">📅 ${list.length}件まとめて追加（.ics）</span>
+            <span class="alarm-link-sub">${escapeHtml(timesPreview)}・開始時刻ちょうど通知付き</span>
+          </span>
+          <span class="alarm-link-badge">おすすめ</span>
+        </button>
+        <div class="alarm-or-divider">または Googleカレンダーを直接開く</div>
+        ${gcalLinks}
+      `;
+
+      const icsBtn = $('downloadIcsBtn');
+      if (icsBtn) {
+        icsBtn.addEventListener('click', () => {
+          downloadPostMealIcs();
+          icsBtn.classList.add('is-opened');
+          const badge = icsBtn.querySelector('.alarm-link-badge');
+          if (badge) badge.textContent = '出力済み';
+        });
+      }
+
+      $('alarmHint').textContent = '※Googleカレンダーの直接リンクを使う場合、カレンダー設定の「デフォルトの通知」を「開始時刻（0分前）」にしておくと時間ちょうどに鳴ります。';
+      $('alarmModal').hidden = false;
+      return;
+    }
+
+    const isTimer = mode === 'timer';
     $('alarmModalTitle').textContent = isTimer ? '⏱ 食後タイマーをセット' : '⏰ 食後アラームをセット';
     $('alarmModalLead').textContent = isTimer
-      ? `Androidの「時計」タイマーに「${targetLabel}」を裏でセットします（アラーム一覧が溜まらず画面オフでも鳴ります）。`
-      : `Androidの「時計」アラームに「${targetLabel}」を登録すると、画面オフでも確実に鳴ります。`;
+      ? `Androidの「時計」タイマーに「${targetLabel}」をセットします（機種によってブロックされる場合があります）。`
+      : `Androidの「時計」アラームに「${targetLabel}」を登録します（機種によってブロックされる場合があります）。`;
 
     $('alarmBtnList').innerHTML = list
       .map((r) => {
@@ -634,7 +767,7 @@
         const titleText = isTimer
           ? `⏱ ${r.offsetHours}時間後（${remainMin}分 / ${clockStr}頃）`
           : `⏰ ${r.offsetHours}時間後（${clockStr}）`;
-        const badgeText = isTimer ? '裏で開始' : '時計でセット';
+        const badgeText = isTimer ? '時計を開く' : '時計でセット';
         return `
           <a class="alarm-link-btn" href="${escapeHtml(href)}" data-alarm-link="1">
             <span class="alarm-link-main">
@@ -648,10 +781,8 @@
       .join('');
 
     $('alarmHint').textContent = isAndroid
-      ? (isTimer
-          ? '※対応機種では確認画面なしでタイマーが開始されます。もし2本同時が効かない機種は「薬・設定」で「アラーム」方式へ切替できます。'
-          : '※1つ目を押して時計アプリで確認・保存したら、この画面に戻って2つ目も押してください。')
-      : '※このボタンはAndroidの「時計」アプリ連携用です（PC・iPhoneではアプリ内カウントダウンをご利用ください）。';
+      ? '※時計アプリが反応しない場合は「薬・設定」で「カレンダー連携（確実・推奨）」へ切り替えてください。'
+      : '※このボタンはAndroidの「時計」アプリ連携用です。PC・iPhoneでは「カレンダー連携」をお使いください。';
 
     $('alarmModal').hidden = false;
   }
@@ -689,7 +820,8 @@
 
     const primaryTarget = active[0].targetTiming;
 
-    const clockBtnLabel = state.settings.postMealClockMode === 'alarm' ? 'アラーム' : 'タイマー';
+    const mode = state.settings.postMealClockMode || 'calendar';
+    const clockBtnLabel = mode === 'alarm' ? 'アラーム' : (mode === 'timer' ? 'タイマー' : 'カレンダー');
     bar.innerHTML = `
       <div class="reminder-chips">${pillsHtml}</div>
       <div class="reminder-actions">
@@ -1213,7 +1345,7 @@
     $('setHba1cAnchor').value = state.settings.hba1cAnchor || 'latest';
     if ($('setReminderEnabled')) $('setReminderEnabled').checked = Boolean(state.settings.postMealReminderEnabled);
     if ($('setAlarmPrompt')) $('setAlarmPrompt').checked = Boolean(state.settings.postMealAlarmPrompt);
-    if ($('setClockMode')) $('setClockMode').value = state.settings.postMealClockMode === 'alarm' ? 'alarm' : 'timer';
+    if ($('setClockMode')) $('setClockMode').value = ['calendar', 'alarm', 'timer'].includes(state.settings.postMealClockMode) ? state.settings.postMealClockMode : 'calendar';
     if ($('setReminderSound')) $('setReminderSound').checked = Boolean(state.settings.postMealReminderSound);
     updateNotifPermUI();
   }
@@ -1798,10 +1930,12 @@
     const clockModeSel = $('setClockMode');
     if (clockModeSel) {
       clockModeSel.addEventListener('change', async () => {
-        state.settings.postMealClockMode = clockModeSel.value === 'alarm' ? 'alarm' : 'timer';
+        const val = ['calendar', 'alarm', 'timer'].includes(clockModeSel.value) ? clockModeSel.value : 'calendar';
+        state.settings.postMealClockMode = val;
         await Storage.saveMeta('settings', state.settings).catch(() => {});
         renderReminderBar();
-        showToast(state.settings.postMealClockMode === 'timer' ? 'タイマー方式に変更しました' : 'アラーム方式に変更しました');
+        const label = val === 'calendar' ? 'カレンダー連携' : (val === 'alarm' ? 'アラーム方式' : 'タイマー方式');
+        showToast(`${label}に変更しました`);
       });
     }
     const remSound = $('setReminderSound');
