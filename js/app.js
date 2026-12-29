@@ -417,10 +417,7 @@
     if (remResult === 'scheduled_ntfy') {
       showToast(`${glucoseVal} mg/dL（1h・2h後に強通知予約中…）`);
     } else if (remResult === 'scheduled') {
-      showToast(`${glucoseVal} mg/dL（1h・2h後にセット）`);
-      if (state.settings.postMealAlarmPrompt && state.settings.postMealClockMode !== 'ntfy') {
-        openAlarmModal(state.reminders);
-      }
+      showToast(`${glucoseVal} mg/dL（1h・2h後にリマインド）`);
     } else if (remResult === 'completed') {
       showToast(`${glucoseVal} mg/dL（食後通知を完了）`);
     } else {
@@ -593,7 +590,7 @@
       await saveReminders();
       renderReminderBar();
 
-      if (isNtfyReady() && state.settings.postMealClockMode === 'ntfy') {
+      if (isNtfyReady()) {
         scheduleNtfyForReminders(state.reminders);
         return 'scheduled_ntfy';
       }
@@ -710,201 +707,6 @@
     renderReminderBar();
   }
 
-  function formatIcsDateUtc(ts) {
-    const d = new Date(ts);
-    return (
-      `${d.getUTCFullYear()}${pad2(d.getUTCMonth() + 1)}${pad2(d.getUTCDate())}` +
-      `T${pad2(d.getUTCHours())}${pad2(d.getUTCMinutes())}${pad2(d.getUTCSeconds())}Z`
-    );
-  }
-
-  function escapeIcsText(str) {
-    return String(str == null ? '' : str)
-      .replace(/\\/g, '\\\\')
-      .replace(/\r?\n/g, '\\n')
-      .replace(/,/g, '\\,')
-      .replace(/;/g, '\\;');
-  }
-
-  function buildGoogleCalendarUrl(dueTs, title, details) {
-    // 5-minute event ending shortly after the due time (no health values included)
-    const startUtc = formatIcsDateUtc(dueTs);
-    const endUtc = formatIcsDateUtc(dueTs + 5 * 60000);
-    const params = new URLSearchParams({
-      action: 'TEMPLATE',
-      text: title,
-      dates: `${startUtc}/${endUtc}`,
-      details: details || '血糖ログからの食後測定リマインダー',
-    });
-    return `https://calendar.google.com/calendar/render?${params.toString()}`;
-  }
-
-  function buildPostMealIcsContent(reminders) {
-    const nowStamp = formatIcsDateUtc(Date.now());
-    const lines = [
-      'BEGIN:VCALENDAR',
-      'VERSION:2.0',
-      'PRODID:-//GlucoLog//PostMealReminder//JA',
-      'CALSCALE:GREGORIAN',
-      'METHOD:PUBLISH',
-    ];
-    for (const r of reminders) {
-      const targetLabel = Storage.getTimingMeta(r.targetTiming).label;
-      const summary = `血糖測定（${targetLabel} ${r.offsetHours}時間後）`;
-      const desc = `血糖ログの食後測定リマインダーです。「${targetLabel}」で記録しましょう。`;
-      const uid = `glucolog-${r.id}@local`;
-      lines.push(
-        'BEGIN:VEVENT',
-        `UID:${uid}`,
-        `DTSTAMP:${nowStamp}`,
-        `DTSTART:${formatIcsDateUtc(r.dueTs)}`,
-        `DTEND:${formatIcsDateUtc(r.dueTs + 5 * 60000)}`,
-        `SUMMARY:${escapeIcsText(summary)}`,
-        `DESCRIPTION:${escapeIcsText(desc)}`,
-        'BEGIN:VALARM',
-        'ACTION:DISPLAY',
-        `DESCRIPTION:${escapeIcsText(summary)}`,
-        'TRIGGER:PT0S',
-        'END:VALARM',
-        'END:VEVENT'
-      );
-    }
-    lines.push('END:VCALENDAR');
-    return lines.join('\r\n') + '\r\n';
-  }
-
-  function downloadPostMealIcs() {
-    const list = getActiveReminders()
-      .filter((r) => !r.dismissed && r.dueTs > Date.now() - 60000)
-      .sort((a, b) => a.dueTs - b.dueTs);
-    if (list.length === 0) {
-      showToast('有効な食後リマインダーがありません');
-      return;
-    }
-    const ics = buildPostMealIcsContent(list);
-    downloadBlob(ics, `血糖測定リマインダー_${toDateInputValue(new Date())}.ics`, 'text/calendar;charset=utf-8');
-    showToast(`${list.length}件の通知付きカレンダー(.ics)を出力しました`);
-  }
-
-  function buildAndroidAlarmIntentUrl(dueTs, label) {
-    const d = new Date(dueTs);
-    const hour = d.getHours();
-    const minutes = d.getMinutes();
-    const msg = encodeURIComponent(String(label || '食後血糖測定'));
-    return `intent:#Intent;action=android.intent.action.SET_ALARM;package=com.google.android.deskclock;i.android.intent.extra.alarm.HOUR=${hour};i.android.intent.extra.alarm.MINUTES=${minutes};S.android.intent.extra.alarm.MESSAGE=${msg};B.android.intent.extra.alarm.SKIP_UI=false;end`;
-  }
-
-  function buildAndroidTimerIntentUrl(dueTs, label) {
-    // Android AlarmClock.ACTION_SET_TIMER uses the extra.alarm.* constant names
-    const lengthSec = Math.max(60, Math.min(86400, Math.round((dueTs - Date.now()) / 1000)));
-    const msg = encodeURIComponent(String(label || '食後血糖測定'));
-    return `intent:#Intent;action=android.intent.action.SET_TIMER;package=com.google.android.deskclock;i.android.intent.extra.alarm.LENGTH=${lengthSec};S.android.intent.extra.alarm.MESSAGE=${msg};B.android.intent.extra.alarm.SKIP_UI=false;end`;
-  }
-
-  function openAlarmModal(reminders) {
-    const list = (reminders || getActiveReminders())
-      .filter((r) => !r.dismissed && r.dueTs > Date.now() - 60000)
-      .sort((a, b) => a.dueTs - b.dueTs);
-    if (list.length === 0) return;
-
-    const targetLabel = Storage.getTimingMeta(list[0].targetTiming).label;
-    const mode = state.settings.postMealClockMode || 'calendar';
-    const isAndroid = /Android/i.test(navigator.userAgent || '');
-
-    if (mode === 'calendar') {
-      $('alarmModalTitle').textContent = '📅 食後カレンダー通知を追加';
-      $('alarmModalLead').textContent = `「${targetLabel}」の予定をカレンダーに追加すると、画面オフでも確実に通知され、過去の予定も自動で整理されます。`;
-
-      const timesPreview = list
-        .map((r) => {
-          const d = new Date(r.dueTs);
-          return `${r.offsetHours}h後 ${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
-        })
-        .join(' / ');
-
-      const gcalLinks = list
-        .map((r) => {
-          const d = new Date(r.dueTs);
-          const clockStr = `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
-          const msgText = `血糖測定（${targetLabel} ${r.offsetHours}時間後）`;
-          const href = buildGoogleCalendarUrl(r.dueTs, msgText, `血糖ログのリマインダーです。「${targetLabel}」で記録しましょう。`);
-          return `
-            <a class="alarm-link-btn is-secondary" href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer" data-alarm-link="1">
-              <span class="alarm-link-main">
-                <span class="alarm-link-title">${r.offsetHours}時間後（${clockStr}）を追加</span>
-                <span class="alarm-link-sub">Googleカレンダーで直接開く</span>
-              </span>
-              <span class="alarm-link-badge">開く</span>
-            </a>
-          `;
-        })
-        .join('');
-
-      $('alarmBtnList').innerHTML = `
-        <button type="button" class="alarm-link-btn" id="downloadIcsBtn" style="width:100%;text-align:left;">
-          <span class="alarm-link-main">
-            <span class="alarm-link-title">📅 ${list.length}件まとめて追加（.ics）</span>
-            <span class="alarm-link-sub">${escapeHtml(timesPreview)}・開始時刻ちょうど通知付き</span>
-          </span>
-          <span class="alarm-link-badge">おすすめ</span>
-        </button>
-        <div class="alarm-or-divider">または Googleカレンダーを直接開く</div>
-        ${gcalLinks}
-      `;
-
-      const icsBtn = $('downloadIcsBtn');
-      if (icsBtn) {
-        icsBtn.addEventListener('click', () => {
-          downloadPostMealIcs();
-          icsBtn.classList.add('is-opened');
-          const badge = icsBtn.querySelector('.alarm-link-badge');
-          if (badge) badge.textContent = '出力済み';
-        });
-      }
-
-      $('alarmHint').textContent = '※Googleカレンダーの直接リンクを使う場合、カレンダー設定の「デフォルトの通知」を「開始時刻（0分前）」にしておくと時間ちょうどに鳴ります。';
-      $('alarmModal').hidden = false;
-      return;
-    }
-
-    const isTimer = mode === 'timer';
-    $('alarmModalTitle').textContent = isTimer ? '⏱ 食後タイマーをセット' : '⏰ 食後アラームをセット';
-    $('alarmModalLead').textContent = isTimer
-      ? `Androidの「時計」タイマーに「${targetLabel}」をセットします（機種によってブロックされる場合があります）。`
-      : `Androidの「時計」アラームに「${targetLabel}」を登録します（機種によってブロックされる場合があります）。`;
-
-    $('alarmBtnList').innerHTML = list
-      .map((r) => {
-        const d = new Date(r.dueTs);
-        const clockStr = `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
-        const remainMin = Math.max(1, Math.round((r.dueTs - Date.now()) / 60000));
-        const msgText = `血糖測定（${targetLabel} ${r.offsetHours}時間後）`;
-        const href = isTimer
-          ? buildAndroidTimerIntentUrl(r.dueTs, msgText)
-          : buildAndroidAlarmIntentUrl(r.dueTs, msgText);
-        const titleText = isTimer
-          ? `⏱ ${r.offsetHours}時間後（${remainMin}分 / ${clockStr}頃）`
-          : `⏰ ${r.offsetHours}時間後（${clockStr}）`;
-        const badgeText = isTimer ? '時計を開く' : '時計でセット';
-        return `
-          <a class="alarm-link-btn" href="${escapeHtml(href)}" data-alarm-link="1">
-            <span class="alarm-link-main">
-              <span class="alarm-link-title">${escapeHtml(titleText)}</span>
-              <span class="alarm-link-sub">ラベル: ${escapeHtml(msgText)}</span>
-            </span>
-            <span class="alarm-link-badge">${escapeHtml(badgeText)}</span>
-          </a>
-        `;
-      })
-      .join('');
-
-    $('alarmHint').textContent = isAndroid
-      ? '※時計アプリが反応しない場合は「薬・設定」で「カレンダー連携（確実・推奨）」へ切り替えてください。'
-      : '※このボタンはAndroidの「時計」アプリ連携用です。PC・iPhoneでは「カレンダー連携」をお使いください。';
-
-    $('alarmModal').hidden = false;
-  }
-
   function renderReminderBar() {
     const bar = $('reminderBar');
     if (!bar) return;
@@ -919,7 +721,6 @@
 
     const now = Date.now();
     const anyDue = active.some((r) => now >= r.dueTs);
-    const anyFuture = active.some((r) => now < r.dueTs);
     bar.hidden = false;
     bar.classList.toggle('is-due', anyDue);
 
@@ -937,15 +738,10 @@
       .join('');
 
     const primaryTarget = active[0].targetTiming;
-
-    const mode = state.settings.postMealClockMode || 'calendar';
-    const isAutoNtfy = mode === 'ntfy' && isNtfyReady();
-    const clockBtnLabel = mode === 'alarm' ? 'アラーム' : (mode === 'timer' ? 'タイマー' : 'カレンダー');
     bar.innerHTML = `
       <div class="reminder-chips">${pillsHtml}</div>
       <div class="reminder-actions">
         ${anyDue ? `<button type="button" class="rem-action-btn" data-rem-record="${escapeHtml(primaryTarget)}">記録する</button>` : ''}
-        ${anyFuture && !isAutoNtfy ? `<button type="button" class="rem-action-btn is-ghost" data-rem-alarm="1">${clockBtnLabel}</button>` : ''}
         <button type="button" class="rem-close-btn" data-rem-clear="1" aria-label="リマインダーを消す" title="リマインダーを消す">×</button>
       </div>
     `;
@@ -1463,17 +1259,12 @@
     $('setVeryHigh').value = state.settings.veryHighThreshold;
     $('setHba1cAnchor').value = state.settings.hba1cAnchor || 'latest';
     if ($('setReminderEnabled')) $('setReminderEnabled').checked = Boolean(state.settings.postMealReminderEnabled);
-    if ($('setAlarmPrompt')) $('setAlarmPrompt').checked = Boolean(state.settings.postMealAlarmPrompt);
-    if ($('setClockMode')) $('setClockMode').value = ['ntfy', 'calendar', 'alarm', 'timer'].includes(state.settings.postMealClockMode) ? state.settings.postMealClockMode : 'calendar';
     if ($('setReminderSound')) $('setReminderSound').checked = Boolean(state.settings.postMealReminderSound);
     if ($('setNtfyEnabled')) $('setNtfyEnabled').checked = Boolean(state.settings.ntfyEnabled);
     if ($('setNtfyWorkerUrl')) $('setNtfyWorkerUrl').value = state.settings.ntfyWorkerUrl || '';
     if ($('setNtfyTopic')) $('setNtfyTopic').value = state.settings.ntfyTopic || '';
     if ($('setNtfyAuthKey')) $('setNtfyAuthKey').value = state.settings.ntfyAuthKey || '';
     if ($('setNtfyPriority')) $('setNtfyPriority').value = String(state.settings.ntfyPriority || 5);
-    if ($('ntfyConfigBox')) {
-      $('ntfyConfigBox').hidden = state.settings.postMealClockMode !== 'ntfy' && !state.settings.ntfyEnabled;
-    }
     updateNotifPermUI();
   }
 
@@ -2010,14 +1801,6 @@
           jumpToPostMealEntry(recordBtn.dataset.remRecord);
           return;
         }
-        if (ev.target.closest('[data-rem-alarm]')) {
-          openAlarmModal(getActiveReminders());
-          return;
-        }
-        if (ev.target.closest('[data-rem-perm]')) {
-          await requestBrowserNotificationPermission();
-          return;
-        }
         if (ev.target.closest('[data-rem-clear]')) {
           cancelNtfyReminders(state.reminders);
           state.reminders = [];
@@ -2028,18 +1811,6 @@
       });
     }
 
-    // Mark alarm button visually after user taps it
-    const alarmBtnList = $('alarmBtnList');
-    if (alarmBtnList) {
-      alarmBtnList.addEventListener('click', (ev) => {
-        const link = ev.target.closest('[data-alarm-link]');
-        if (!link) return;
-        link.classList.add('is-opened');
-        const badge = link.querySelector('.alarm-link-badge');
-        if (badge) badge.textContent = '✓ 開きました';
-      });
-    }
-
     // Reminder settings controls
     const remEnabled = $('setReminderEnabled');
     if (remEnabled) {
@@ -2047,27 +1818,6 @@
         state.settings.postMealReminderEnabled = remEnabled.checked;
         await Storage.saveMeta('settings', state.settings).catch(() => {});
         showToast(remEnabled.checked ? '食後リマインダーを有効にしました' : '食後リマインダーを無効にしました');
-      });
-    }
-    const alarmPromptChk = $('setAlarmPrompt');
-    if (alarmPromptChk) {
-      alarmPromptChk.addEventListener('change', async () => {
-        state.settings.postMealAlarmPrompt = alarmPromptChk.checked;
-        await Storage.saveMeta('settings', state.settings).catch(() => {});
-      });
-    }
-    const clockModeSel = $('setClockMode');
-    if (clockModeSel) {
-      clockModeSel.addEventListener('change', async () => {
-        const val = ['ntfy', 'calendar', 'alarm', 'timer'].includes(clockModeSel.value) ? clockModeSel.value : 'calendar';
-        state.settings.postMealClockMode = val;
-        await Storage.saveMeta('settings', state.settings).catch(() => {});
-        if ($('ntfyConfigBox')) {
-          $('ntfyConfigBox').hidden = val !== 'ntfy' && !state.settings.ntfyEnabled;
-        }
-        renderReminderBar();
-        const label = val === 'ntfy' ? '自動プッシュ通知（ntfy）' : (val === 'calendar' ? 'カレンダー連携' : (val === 'alarm' ? 'アラーム方式' : 'タイマー方式'));
-        showToast(`${label}に変更しました`);
       });
     }
     const genTopicBtn = $('genNtfyTopicBtn');
@@ -2121,7 +1871,6 @@
           ntfyTopic: topic,
           ntfyAuthKey: authKey,
           ntfyPriority: priority,
-          postMealClockMode: enabled ? 'ntfy' : state.settings.postMealClockMode,
         });
         await Storage.saveMeta('settings', state.settings).catch(() => {});
         renderSettingsView();

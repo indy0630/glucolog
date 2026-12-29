@@ -20,8 +20,6 @@
     hba1cAnchor: 'latest', // 'latest' | 'today'
     postMealReminderEnabled: true,
     postMealReminderSound: true,
-    postMealAlarmPrompt: true,
-    postMealClockMode: 'calendar', // 'ntfy' | 'calendar' | 'alarm' | 'timer'
     ntfyEnabled: false,
     ntfyWorkerUrl: '',
     ntfyTopic: '',
@@ -59,10 +57,6 @@
       hba1cAnchor: src.hba1cAnchor === 'today' ? 'today' : 'latest',
       postMealReminderEnabled: src.postMealReminderEnabled !== undefined ? Boolean(src.postMealReminderEnabled) : DEFAULT_SETTINGS.postMealReminderEnabled,
       postMealReminderSound: src.postMealReminderSound !== undefined ? Boolean(src.postMealReminderSound) : DEFAULT_SETTINGS.postMealReminderSound,
-      postMealAlarmPrompt: src.postMealAlarmPrompt !== undefined ? Boolean(src.postMealAlarmPrompt) : DEFAULT_SETTINGS.postMealAlarmPrompt,
-      postMealClockMode: ['ntfy', 'calendar', 'alarm', 'timer'].includes(src.postMealClockMode)
-        ? src.postMealClockMode
-        : 'calendar',
       ntfyEnabled: Boolean(src.ntfyEnabled),
       ntfyWorkerUrl: typeof src.ntfyWorkerUrl === 'string' && /^https:\/\/[a-zA-Z0-9.-]+(?::\d+)?(?:\/[^\s]*)?$/.test(src.ntfyWorkerUrl.trim())
         ? src.ntfyWorkerUrl.trim().replace(/\/+$/, '').slice(0, 200)
