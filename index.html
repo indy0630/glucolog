@@ -13,7 +13,7 @@
   <link rel="manifest" href="manifest.json">
   <link rel="icon" type="image/png" sizes="192x192" href="assets/icon-192.png">
   <link rel="apple-touch-icon" href="assets/icon-192.png">
-  <link rel="stylesheet" href="css/style.css?v=11">
+  <link rel="stylesheet" href="css/style.css?v=12">
 </head>
 <body>
   <div class="app-shell">
@@ -457,6 +457,10 @@
                   <span>食前記録で1時間後・2時間後タイマーを自動セット</span>
                 </label>
                 <label class="checkbox-row">
+                  <input type="checkbox" id="setAlarmPrompt" checked>
+                  <span>保存直後にAndroid「時計」アラーム登録ボタンを表示</span>
+                </label>
+                <label class="checkbox-row">
                   <input type="checkbox" id="setReminderSound" checked>
                   <span>アプリ表示中の通知時にチャイム音を鳴らす</span>
                 </label>
@@ -467,7 +471,7 @@
                     <button type="button" class="btn btn-outline btn-sm" id="testNotifBtn">テスト通知</button>
                   </div>
                 </div>
-                <p class="medical-note">※Androidの省電力機能により、アプリを閉じている間は通知が遅れたり鳴らない場合があります。アプリ内カウントダウン表示と併用してお使いください。</p>
+                <p class="medical-note">※Androidの「時計」アラームは画面オフ・アプリ終了中でも確実に鳴ります。ブラウザ通知は省電力機能で止まる場合があるため補助としてお使いください。</p>
               </div>
             </div>
 
@@ -645,14 +649,32 @@
     </div>
   </div>
 
+  <!-- ==================== MODAL: ANDROID CLOCK ALARM SETUP ==================== -->
+  <div class="modal-backdrop" id="alarmModal" hidden>
+    <div class="modal-dialog alarm-dialog" role="dialog" aria-modal="true" aria-labelledby="alarmModalTitle">
+      <div class="modal-head">
+        <h2 class="modal-title" id="alarmModalTitle">⏰ 食後アラームをセット</h2>
+        <button type="button" class="icon-close" data-close-modal="alarmModal" aria-label="閉じる">×</button>
+      </div>
+      <div class="modal-body">
+        <p class="alarm-lead" id="alarmModalLead">Androidの「時計」アプリにアラームを登録すると、画面オフでも確実に鳴ります。</p>
+        <div class="alarm-btn-list" id="alarmBtnList"></div>
+        <p class="alarm-hint" id="alarmHint">※1つ目を押して時計アプリで確認したら、この画面に戻って2つ目も押してください。</p>
+      </div>
+      <div class="modal-foot">
+        <button type="button" class="btn btn-outline btn-block" data-close-modal="alarmModal">閉じる</button>
+      </div>
+    </div>
+  </div>
+
   <!-- Toast Notification -->
   <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
 
-  <script src="js/storage.js?v=11" defer></script>
-  <script src="js/hba1c.js?v=11" defer></script>
-  <script src="js/xlsx-parser.js?v=11" defer></script>
-  <script src="js/xlsx-exporter.js?v=11" defer></script>
-  <script src="js/charts.js?v=11" defer></script>
-  <script src="js/app.js?v=11" defer></script>
+  <script src="js/storage.js?v=12" defer></script>
+  <script src="js/hba1c.js?v=12" defer></script>
+  <script src="js/xlsx-parser.js?v=12" defer></script>
+  <script src="js/xlsx-exporter.js?v=12" defer></script>
+  <script src="js/charts.js?v=12" defer></script>
+  <script src="js/app.js?v=12" defer></script>
 </body>
 </html>

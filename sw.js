@@ -1,14 +1,14 @@
-const CACHE_NAME = 'glucolog-v11';
+const CACHE_NAME = 'glucolog-v12';
 const ASSETS = [
   './',
   './index.html',
-  './css/style.css?v=11',
-  './js/storage.js?v=11',
-  './js/hba1c.js?v=11',
-  './js/xlsx-parser.js?v=11',
-  './js/xlsx-exporter.js?v=11',
-  './js/charts.js?v=11',
-  './js/app.js?v=11',
+  './css/style.css?v=12',
+  './js/storage.js?v=12',
+  './js/hba1c.js?v=12',
+  './js/xlsx-parser.js?v=12',
+  './js/xlsx-exporter.js?v=12',
+  './js/charts.js?v=12',
+  './js/app.js?v=12',
   './manifest.json',
   './assets/icon.svg',
   './assets/icon-192.png',
