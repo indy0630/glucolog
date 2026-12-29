@@ -55,6 +55,9 @@
 
     <!-- Main Views Container -->
     <main class="app-main">
+      <!-- Compact Post-Meal Reminder Countdown Bar (shown only when active) -->
+      <div class="reminder-bar" id="reminderBar" role="status" aria-live="polite" hidden></div>
+
       <!-- ==================== VIEW 1: HOME (INPUT-FIRST) ==================== -->
       <section class="view-section active" id="view-home" aria-label="クイック記録">
         <div class="home-grid">
@@ -443,6 +446,29 @@
                 </div>
                 <button type="submit" class="btn btn-primary btn-sm">設定を保存</button>
               </form>
+            </div>
+
+            <div class="card">
+              <h2 class="card-title">食後測定リマインダー</h2>
+              <p class="card-sub">食前の血糖値を記録すると、1時間後・2時間後にタイマーを自動セットします</p>
+              <div class="reminder-settings">
+                <label class="checkbox-row">
+                  <input type="checkbox" id="setReminderEnabled" checked>
+                  <span>食前記録で1時間後・2時間後タイマーを自動セット</span>
+                </label>
+                <label class="checkbox-row">
+                  <input type="checkbox" id="setReminderSound" checked>
+                  <span>アプリ表示中の通知時にチャイム音を鳴らす</span>
+                </label>
+                <div class="reminder-perm-box">
+                  <span class="card-sub" id="notifPermStatus">ブラウザ通知：確認中...</span>
+                  <div class="data-actions-row" style="margin-top:8px;">
+                    <button type="button" class="btn btn-outline btn-sm" id="requestNotifPermBtn">通知を許可する</button>
+                    <button type="button" class="btn btn-outline btn-sm" id="testNotifBtn">テスト通知</button>
+                  </div>
+                </div>
+                <p class="medical-note">※Androidの省電力機能により、アプリを閉じている間は通知が遅れたり鳴らない場合があります。アプリ内カウントダウン表示と併用してお使いください。</p>
+              </div>
             </div>
 
             <div class="card">

@@ -1,4 +1,4 @@
-const CACHE_NAME = 'glucolog-v9';
+const CACHE_NAME = 'glucolog-v10';
 const ASSETS = [
   './',
   './index.html',
@@ -42,5 +42,27 @@ self.addEventListener('fetch', (event) => {
         return res;
       })
       .catch(() => caches.match(event.request))
+  );
+});
+
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close();
+  const targetTiming = (event.notification.data && event.notification.data.targetTiming) || '';
+  event.waitUntil(
+    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clients) => {
+      for (const client of clients) {
+        if ('focus' in client) {
+          if (targetTiming) {
+            client.postMessage({ type: 'REMINDER_CLICK', targetTiming });
+          }
+          return client.focus();
+        }
+      }
+      if (self.clients.openWindow) {
+        const url = targetTiming ? `./index.html?timing=${encodeURIComponent(targetTiming)}` : './index.html';
+        return self.clients.openWindow(url);
+      }
+      return undefined;
+    })
   );
 });
