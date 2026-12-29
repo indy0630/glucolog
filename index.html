@@ -13,7 +13,7 @@
   <link rel="manifest" href="manifest.json">
   <link rel="icon" type="image/png" sizes="192x192" href="assets/icon-192.png">
   <link rel="apple-touch-icon" href="assets/icon-192.png">
-  <link rel="stylesheet" href="css/style.css?v=17">
+  <link rel="stylesheet" href="css/style.css?v=18">
 </head>
 <body>
   <div class="app-shell">
@@ -456,40 +456,26 @@
                   <input type="checkbox" id="setReminderEnabled" checked>
                   <span>食前記録で1時間後・2時間後リマインダーを自動セット</span>
                 </label>
-                <div class="ntfy-config-box" id="ntfyConfigBox">
+                <div class="ntfy-config-box" id="pushConfigBox">
                   <label class="checkbox-row">
-                    <input type="checkbox" id="setNtfyEnabled">
-                    <span>自動プッシュ通知を有効にする（ntfy・画面オフでも届く）</span>
+                    <input type="checkbox" id="setPushEnabled">
+                    <span>自動プッシュ通知を有効にする（画面オフ・終了中でも届く）</span>
                   </label>
                   <div class="field-group compact-ntfy-field">
-                    <label class="field-label" for="setNtfyWorkerUrl">中継Worker URL（https://〜.workers.dev）</label>
-                    <input type="url" id="setNtfyWorkerUrl" class="text-input full-width" placeholder="https://glucolog-notify.xxxxx.workers.dev" maxlength="200">
+                    <label class="field-label" for="setPushWorkerUrl">中継Worker URL（https://〜.workers.dev）</label>
+                    <input type="url" id="setPushWorkerUrl" class="text-input full-width" placeholder="https://glucolog-notify.xxxxx.workers.dev" maxlength="200">
                   </div>
                   <div class="field-group compact-ntfy-field">
-                    <label class="field-label" for="setNtfyTopic">トピック名（ntfyアプリに登録するID）</label>
-                    <div class="ntfy-topic-row">
-                      <input type="text" id="setNtfyTopic" class="text-input" placeholder="英数字12〜64文字" maxlength="64">
-                      <button type="button" class="btn btn-outline btn-sm" id="genNtfyTopicBtn">自動生成</button>
-                      <button type="button" class="btn btn-outline btn-sm" id="copyNtfyTopicBtn">コピー</button>
-                    </div>
+                    <label class="field-label" for="setPushAuthKey">認証キー（任意・WorkerでAUTH_KEY設定時）</label>
+                    <input type="password" id="setPushAuthKey" class="text-input full-width" placeholder="未設定なら空欄" maxlength="128" autocomplete="off">
                   </div>
-                  <div class="field-group compact-ntfy-field">
-                    <label class="field-label" for="setNtfyAuthKey">認証キー（任意・WorkerでAUTH_KEY設定時）</label>
-                    <input type="password" id="setNtfyAuthKey" class="text-input full-width" placeholder="未設定なら空欄" maxlength="128" autocomplete="off">
-                  </div>
-                  <div class="setting-row setting-row-stack">
-                    <label for="setNtfyPriority">通知の強さ</label>
-                    <select id="setNtfyPriority" class="select-input full-width">
-                      <option value="5">最大（urgent・音＆バイブ強）</option>
-                      <option value="4">高（high）</option>
-                      <option value="3">標準（default）</option>
-                    </select>
-                  </div>
+                  <span class="card-sub" id="pushSubStatus">購読状態：未登録</span>
                   <div class="data-actions-row">
-                    <button type="button" class="btn btn-primary btn-sm" id="saveNtfySettingsBtn">ntfy設定を保存</button>
-                    <button type="button" class="btn btn-outline btn-sm" id="testNtfyBtn">10秒後にテスト通知</button>
+                    <button type="button" class="btn btn-primary btn-sm" id="savePushSettingsBtn">設定を保存＆有効化</button>
+                    <button type="button" class="btn btn-outline btn-sm" id="testPushNowBtn">今すぐテスト通知</button>
                   </div>
-                  <p class="medical-note">※血糖値・お薬名・メモは一切送信しません（固定文言とトピック名のみ）。食後記録を入れると予約済み通知も自動でキャンセルされます。</p>
+                  <button type="button" class="btn btn-outline btn-sm" id="testPushDelayBtn">約1分後に予約テスト（Cron確認）</button>
+                  <p class="medical-note">※Cloudflare Workers からこの「血糖ログ」アプリへ直接プッシュ送信します（ntfy不要・429制限なし）。血糖値・お薬名・メモは一切送信しません。</p>
                 </div>
                 <label class="checkbox-row">
                   <input type="checkbox" id="setReminderSound" checked>
@@ -502,7 +488,7 @@
                     <button type="button" class="btn btn-outline btn-sm" id="testNotifBtn">テスト通知</button>
                   </div>
                 </div>
-                <p class="medical-note">※ブラウザ通知はAndroidの省電力機能で止まる場合があるため補助としてお使いください。確実な通知には上の自動プッシュ通知（ntfy）がおすすめです。</p>
+                <p class="medical-note">※通常のブラウザ通知はAndroidの省電力機能で止まる場合があるため補助としてお使いください。</p>
               </div>
             </div>
 
@@ -683,11 +669,11 @@
   <!-- Toast Notification -->
   <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
 
-  <script src="js/storage.js?v=17" defer></script>
-  <script src="js/hba1c.js?v=17" defer></script>
-  <script src="js/xlsx-parser.js?v=17" defer></script>
-  <script src="js/xlsx-exporter.js?v=17" defer></script>
-  <script src="js/charts.js?v=17" defer></script>
-  <script src="js/app.js?v=17" defer></script>
+  <script src="js/storage.js?v=18" defer></script>
+  <script src="js/hba1c.js?v=18" defer></script>
+  <script src="js/xlsx-parser.js?v=18" defer></script>
+  <script src="js/xlsx-exporter.js?v=18" defer></script>
+  <script src="js/charts.js?v=18" defer></script>
+  <script src="js/app.js?v=18" defer></script>
 </body>
 </html>
