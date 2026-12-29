@@ -13,7 +13,7 @@
   <link rel="manifest" href="manifest.json">
   <link rel="icon" type="image/png" sizes="192x192" href="assets/icon-192.png">
   <link rel="apple-touch-icon" href="assets/icon-192.png">
-  <link rel="stylesheet" href="css/style.css?v=13">
+  <link rel="stylesheet" href="css/style.css?v=14">
 </head>
 <body>
   <div class="app-shell">
@@ -458,13 +458,14 @@
                 </label>
                 <label class="checkbox-row">
                   <input type="checkbox" id="setAlarmPrompt" checked>
-                  <span>保存直後にAndroid「時計」のタイマー/アラーム登録を表示</span>
+                  <span>保存直後にカレンダー通知／アラーム登録画面を表示</span>
                 </label>
                 <div class="setting-row">
-                  <label for="setClockMode">時計アプリのセット方式</label>
+                  <label for="setClockMode">通知連携の方式</label>
                   <select id="setClockMode" class="select-input">
-                    <option value="timer">タイマー（裏で開始・推奨）</option>
-                    <option value="alarm">アラーム（時刻指定）</option>
+                    <option value="calendar">カレンダー連携（確実・推奨）</option>
+                    <option value="alarm">Android時計アラーム（機種依存）</option>
+                    <option value="timer">Android時計タイマー（機種依存）</option>
                   </select>
                 </div>
                 <label class="checkbox-row">
@@ -478,7 +479,7 @@
                     <button type="button" class="btn btn-outline btn-sm" id="testNotifBtn">テスト通知</button>
                   </div>
                 </div>
-                <p class="medical-note">※Androidの「時計」アラームは画面オフ・アプリ終了中でも確実に鳴ります。ブラウザ通知は省電力機能で止まる場合があるため補助としてお使いください。</p>
+                <p class="medical-note">※Googleカレンダー連携なら画面オフ・アプリ終了中でも確実に通知が届き、過去の予定も自動で流れるため一覧が汚れません。</p>
               </div>
             </div>
 
@@ -656,17 +657,17 @@
     </div>
   </div>
 
-  <!-- ==================== MODAL: ANDROID CLOCK ALARM SETUP ==================== -->
+  <!-- ==================== MODAL: POST-MEAL CALENDAR / ALARM SETUP ==================== -->
   <div class="modal-backdrop" id="alarmModal" hidden>
     <div class="modal-dialog alarm-dialog" role="dialog" aria-modal="true" aria-labelledby="alarmModalTitle">
       <div class="modal-head">
-        <h2 class="modal-title" id="alarmModalTitle">⏰ 食後アラームをセット</h2>
+        <h2 class="modal-title" id="alarmModalTitle">📅 食後通知を追加</h2>
         <button type="button" class="icon-close" data-close-modal="alarmModal" aria-label="閉じる">×</button>
       </div>
       <div class="modal-body">
-        <p class="alarm-lead" id="alarmModalLead">Androidの「時計」アプリにアラームを登録すると、画面オフでも確実に鳴ります。</p>
+        <p class="alarm-lead" id="alarmModalLead">カレンダーに追加すると、画面オフでも確実に通知が届き、過去の予定も自動で整理されます。</p>
         <div class="alarm-btn-list" id="alarmBtnList"></div>
-        <p class="alarm-hint" id="alarmHint">※1つ目を押して時計アプリで確認したら、この画面に戻って2つ目も押してください。</p>
+        <p class="alarm-hint" id="alarmHint"></p>
       </div>
       <div class="modal-foot">
         <button type="button" class="btn btn-outline btn-block" data-close-modal="alarmModal">閉じる</button>
@@ -677,11 +678,11 @@
   <!-- Toast Notification -->
   <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
 
-  <script src="js/storage.js?v=13" defer></script>
-  <script src="js/hba1c.js?v=13" defer></script>
-  <script src="js/xlsx-parser.js?v=13" defer></script>
-  <script src="js/xlsx-exporter.js?v=13" defer></script>
-  <script src="js/charts.js?v=13" defer></script>
-  <script src="js/app.js?v=13" defer></script>
+  <script src="js/storage.js?v=14" defer></script>
+  <script src="js/hba1c.js?v=14" defer></script>
+  <script src="js/xlsx-parser.js?v=14" defer></script>
+  <script src="js/xlsx-exporter.js?v=14" defer></script>
+  <script src="js/charts.js?v=14" defer></script>
+  <script src="js/app.js?v=14" defer></script>
 </body>
 </html>
