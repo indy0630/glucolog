@@ -21,7 +21,12 @@
     postMealReminderEnabled: true,
     postMealReminderSound: true,
     postMealAlarmPrompt: true,
-    postMealClockMode: 'calendar', // 'calendar' | 'alarm' | 'timer'
+    postMealClockMode: 'calendar', // 'ntfy' | 'calendar' | 'alarm' | 'timer'
+    ntfyEnabled: false,
+    ntfyWorkerUrl: '',
+    ntfyTopic: '',
+    ntfyAuthKey: '',
+    ntfyPriority: 5,
   };
 
   function safeHexColor(color, fallback) {
@@ -55,9 +60,18 @@
       postMealReminderEnabled: src.postMealReminderEnabled !== undefined ? Boolean(src.postMealReminderEnabled) : DEFAULT_SETTINGS.postMealReminderEnabled,
       postMealReminderSound: src.postMealReminderSound !== undefined ? Boolean(src.postMealReminderSound) : DEFAULT_SETTINGS.postMealReminderSound,
       postMealAlarmPrompt: src.postMealAlarmPrompt !== undefined ? Boolean(src.postMealAlarmPrompt) : DEFAULT_SETTINGS.postMealAlarmPrompt,
-      postMealClockMode: ['calendar', 'alarm', 'timer'].includes(src.postMealClockMode)
+      postMealClockMode: ['ntfy', 'calendar', 'alarm', 'timer'].includes(src.postMealClockMode)
         ? src.postMealClockMode
         : 'calendar',
+      ntfyEnabled: Boolean(src.ntfyEnabled),
+      ntfyWorkerUrl: typeof src.ntfyWorkerUrl === 'string' && /^https:\/\/[a-zA-Z0-9.-]+(?::\d+)?(?:\/[^\s]*)?$/.test(src.ntfyWorkerUrl.trim())
+        ? src.ntfyWorkerUrl.trim().replace(/\/+$/, '').slice(0, 200)
+        : '',
+      ntfyTopic: typeof src.ntfyTopic === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(src.ntfyTopic.trim())
+        ? src.ntfyTopic.trim()
+        : '',
+      ntfyAuthKey: typeof src.ntfyAuthKey === 'string' ? src.ntfyAuthKey.trim().slice(0, 128) : '',
+      ntfyPriority: [3, 4, 5].includes(Number(src.ntfyPriority)) ? Number(src.ntfyPriority) : 5,
     };
   }
 
@@ -77,6 +91,7 @@
         dueTs: Number(r.dueTs),
         notified: Boolean(r.notified),
         dismissed: Boolean(r.dismissed),
+        ntfyMsgId: typeof r.ntfyMsgId === 'string' && /^[A-Za-z0-9_-]{6,64}$/.test(r.ntfyMsgId) ? r.ntfyMsgId : null,
       }));
   }
 
