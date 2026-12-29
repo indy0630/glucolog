@@ -415,7 +415,10 @@
     // Schedule / clear post-meal reminders (1h & 2h after before-meal records)
     const remResult = await handleRemindersAfterSave(rec);
     if (remResult === 'scheduled') {
-      showToast(`${glucoseVal} mg/dL（1h・2h後に通知）`);
+      showToast(`${glucoseVal} mg/dL（1h・2h後にセット）`);
+      if (state.settings.postMealAlarmPrompt) {
+        openAlarmModal(state.reminders);
+      }
     } else if (remResult === 'completed') {
       showToast(`${glucoseVal} mg/dL（食後通知を完了）`);
     } else {
@@ -589,6 +592,49 @@
     renderReminderBar();
   }
 
+  function buildAndroidAlarmIntentUrl(dueTs, label) {
+    const d = new Date(dueTs);
+    const hour = d.getHours();
+    const minutes = d.getMinutes();
+    const msg = encodeURIComponent(String(label || '食後血糖測定'));
+    return `intent:#Intent;action=android.intent.action.SET_ALARM;i.android.intent.extra.alarm.HOUR=${hour};i.android.intent.extra.alarm.MINUTES=${minutes};S.android.intent.extra.alarm.MESSAGE=${msg};end`;
+  }
+
+  function openAlarmModal(reminders) {
+    const list = (reminders || getActiveReminders())
+      .filter((r) => !r.dismissed && r.dueTs > Date.now() - 60000)
+      .sort((a, b) => a.dueTs - b.dueTs);
+    if (list.length === 0) return;
+
+    const targetLabel = Storage.getTimingMeta(list[0].targetTiming).label;
+    const isAndroid = /Android/i.test(navigator.userAgent || '');
+
+    $('alarmModalLead').textContent = `Androidの「時計」アプリに「${targetLabel}」のアラームを登録すると、画面オフでも確実に鳴ります。`;
+    $('alarmBtnList').innerHTML = list
+      .map((r) => {
+        const d = new Date(r.dueTs);
+        const clockStr = `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+        const alarmMsg = `血糖測定（${targetLabel} ${r.offsetHours}時間後）`;
+        const href = buildAndroidAlarmIntentUrl(r.dueTs, alarmMsg);
+        return `
+          <a class="alarm-link-btn" href="${escapeHtml(href)}" data-alarm-link="1">
+            <span class="alarm-link-main">
+              <span class="alarm-link-title">⏰ ${r.offsetHours}時間後（${clockStr}）</span>
+              <span class="alarm-link-sub">ラベル: ${escapeHtml(alarmMsg)}</span>
+            </span>
+            <span class="alarm-link-badge">時計でセット</span>
+          </a>
+        `;
+      })
+      .join('');
+
+    $('alarmHint').textContent = isAndroid
+      ? '※1つ目を押して時計アプリで確認・保存したら、この画面に戻って2つ目も押してください。'
+      : '※このボタンはAndroidの「時計」アプリ連携用です（PC・iPhoneではアプリ内カウントダウンをご利用ください）。';
+
+    $('alarmModal').hidden = false;
+  }
+
   function renderReminderBar() {
     const bar = $('reminderBar');
     if (!bar) return;
@@ -603,6 +649,7 @@
 
     const now = Date.now();
     const anyDue = active.some((r) => now >= r.dueTs);
+    const anyFuture = active.some((r) => now < r.dueTs);
     bar.hidden = false;
     bar.classList.toggle('is-due', anyDue);
 
@@ -620,13 +667,12 @@
       .join('');
 
     const primaryTarget = active[0].targetTiming;
-    const needsPerm = typeof Notification !== 'undefined' && Notification.permission === 'default';
 
     bar.innerHTML = `
       <div class="reminder-chips">${pillsHtml}</div>
       <div class="reminder-actions">
         ${anyDue ? `<button type="button" class="rem-action-btn" data-rem-record="${escapeHtml(primaryTarget)}">記録する</button>` : ''}
-        ${needsPerm ? `<button type="button" class="rem-action-btn is-ghost" data-rem-perm="1">通知ON</button>` : ''}
+        ${anyFuture ? `<button type="button" class="rem-action-btn is-ghost" data-rem-alarm="1">アラーム</button>` : ''}
         <button type="button" class="rem-close-btn" data-rem-clear="1" aria-label="リマインダーを消す" title="リマインダーを消す">×</button>
       </div>
     `;
@@ -1144,6 +1190,7 @@
     $('setVeryHigh').value = state.settings.veryHighThreshold;
     $('setHba1cAnchor').value = state.settings.hba1cAnchor || 'latest';
     if ($('setReminderEnabled')) $('setReminderEnabled').checked = Boolean(state.settings.postMealReminderEnabled);
+    if ($('setAlarmPrompt')) $('setAlarmPrompt').checked = Boolean(state.settings.postMealAlarmPrompt);
     if ($('setReminderSound')) $('setReminderSound').checked = Boolean(state.settings.postMealReminderSound);
     updateNotifPermUI();
   }
@@ -1680,6 +1727,10 @@
           jumpToPostMealEntry(recordBtn.dataset.remRecord);
           return;
         }
+        if (ev.target.closest('[data-rem-alarm]')) {
+          openAlarmModal(getActiveReminders());
+          return;
+        }
         if (ev.target.closest('[data-rem-perm]')) {
           await requestBrowserNotificationPermission();
           return;
@@ -1693,6 +1744,18 @@
       });
     }
 
+    // Mark alarm button visually after user taps it
+    const alarmBtnList = $('alarmBtnList');
+    if (alarmBtnList) {
+      alarmBtnList.addEventListener('click', (ev) => {
+        const link = ev.target.closest('[data-alarm-link]');
+        if (!link) return;
+        link.classList.add('is-opened');
+        const badge = link.querySelector('.alarm-link-badge');
+        if (badge) badge.textContent = '✓ 開きました';
+      });
+    }
+
     // Reminder settings controls
     const remEnabled = $('setReminderEnabled');
     if (remEnabled) {
@@ -1700,6 +1763,13 @@
         state.settings.postMealReminderEnabled = remEnabled.checked;
         await Storage.saveMeta('settings', state.settings).catch(() => {});
         showToast(remEnabled.checked ? '食後リマインダーを有効にしました' : '食後リマインダーを無効にしました');
+      });
+    }
+    const alarmPromptChk = $('setAlarmPrompt');
+    if (alarmPromptChk) {
+      alarmPromptChk.addEventListener('change', async () => {
+        state.settings.postMealAlarmPrompt = alarmPromptChk.checked;
+        await Storage.saveMeta('settings', state.settings).catch(() => {});
       });
     }
     const remSound = $('setReminderSound');
