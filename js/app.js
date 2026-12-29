@@ -16,6 +16,7 @@
     records: [],
     medications: [],
     presets: [],
+    reminders: [],
     settings: { ...Storage.DEFAULT_SETTINGS },
 
     // Quick Entry state
@@ -410,7 +411,286 @@
     renderEntryExtraTags();
 
     renderAllAfterDataChange();
-    showToast(`${glucoseVal} mg/dL を記録しました`);
+
+    // Schedule / clear post-meal reminders (1h & 2h after before-meal records)
+    const remResult = await handleRemindersAfterSave(rec);
+    if (remResult === 'scheduled') {
+      showToast(`${glucoseVal} mg/dL（1h・2h後に通知）`);
+    } else if (remResult === 'completed') {
+      showToast(`${glucoseVal} mg/dL（食後通知を完了）`);
+    } else {
+      showToast(`${glucoseVal} mg/dL を記録しました`);
+    }
+  }
+
+  // ---------- Post-Meal Reminders (1h & 2h after before-meal entry) ----------
+  const MEAL_BEFORE_TO_AFTER = {
+    breakfast_before: 'breakfast_after',
+    lunch_before: 'lunch_after',
+    dinner_before: 'dinner_after',
+  };
+
+  function getActiveReminders() {
+    const now = Date.now();
+    // Auto-expire reminders older than 6 hours past due so stale bars don't linger forever
+    return (state.reminders || []).filter((r) => !r.dismissed && now - r.dueTs < 6 * 3600000);
+  }
+
+  function formatCountdown(ms) {
+    const totalSec = Math.max(0, Math.floor(ms / 1000));
+    const h = Math.floor(totalSec / 3600);
+    const m = Math.floor((totalSec % 3600) / 60);
+    const s = totalSec % 60;
+    if (h > 0) return `${h}:${pad2(m)}:${pad2(s)}`;
+    return `${pad2(m)}:${pad2(s)}`;
+  }
+
+  async function saveReminders() {
+    state.reminders = getActiveReminders();
+    await Storage.saveMeta('reminders', state.reminders).catch(() => {});
+  }
+
+  async function handleRemindersAfterSave(rec) {
+    const now = Date.now();
+
+    // 1. Before-meal record -> schedule 1h and 2h post-meal reminders
+    if (MEAL_BEFORE_TO_AFTER[rec.timing]) {
+      if (!state.settings.postMealReminderEnabled) return 'none';
+      const targetTiming = MEAL_BEFORE_TO_AFTER[rec.timing];
+      const next = [];
+      for (const offsetHours of [1, 2]) {
+        const dueTs = rec.timestamp + offsetHours * 3600000;
+        if (dueTs > now) {
+          next.push({
+            id: Storage.generateId(),
+            mealTiming: rec.timing,
+            targetTiming,
+            offsetHours,
+            baseTs: rec.timestamp,
+            dueTs,
+            notified: false,
+            dismissed: false,
+          });
+        }
+      }
+      if (next.length === 0) return 'none';
+      state.reminders = next;
+      await saveReminders();
+      renderReminderBar();
+      return 'scheduled';
+    }
+
+    // 2. Post-meal record -> auto-complete matching reminder(s)
+    const active = getActiveReminders();
+    if (active.length > 0 && (rec.timing === 'breakfast_after' || rec.timing === 'lunch_after' || rec.timing === 'dinner_after')) {
+      let changed = false;
+      for (const rem of active) {
+        if (rem.targetTiming !== rec.timing) continue;
+        const elapsedMin = (rec.timestamp - rem.baseTs) / 60000;
+        if (elapsedMin >= -10 && elapsedMin <= 240) {
+          // If recorded >= 90 min after meal-before, complete both 1h and 2h;
+          // otherwise complete the 1h reminder and keep 2h active.
+          if (rem.offsetHours === 1 || elapsedMin >= 90) {
+            rem.dismissed = true;
+            changed = true;
+          }
+        }
+      }
+      if (changed) {
+        await saveReminders();
+        renderReminderBar();
+        return 'completed';
+      }
+    }
+
+    return 'none';
+  }
+
+  function playReminderChime() {
+    if (!state.settings.postMealReminderSound) return;
+    try {
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      if (!AudioCtx) return;
+      const ctx = new AudioCtx();
+      const notes = [880, 1174.66];
+      notes.forEach((freq, idx) => {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.value = freq;
+        const t = ctx.currentTime + idx * 0.16;
+        gain.gain.setValueAtTime(0.001, t);
+        gain.gain.exponentialRampToValueAtTime(0.12, t + 0.02);
+        gain.gain.exponentialRampToValueAtTime(0.001, t + 0.28);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(t);
+        osc.stop(t + 0.3);
+      });
+      setTimeout(() => ctx.close().catch(() => {}), 800);
+    } catch (_e) {
+      // ignore audio autoplay blocks
+    }
+  }
+
+  async function fireBrowserNotification(title, body, targetTiming, tag) {
+    if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return false;
+    try {
+      if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1')) {
+        const reg = await navigator.serviceWorker.ready;
+        if (reg && typeof reg.showNotification === 'function') {
+          await reg.showNotification(title, {
+            body,
+            icon: 'assets/icon-192.png',
+            badge: 'assets/icon-192.png',
+            tag: tag || 'glucolog-postmeal',
+            renotify: true,
+            vibrate: [200, 100, 200],
+            data: { targetTiming: targetTiming || '' },
+          });
+          return true;
+        }
+      }
+      new Notification(title, { body, icon: 'assets/icon-192.png', tag: tag || 'glucolog-postmeal' });
+      return true;
+    } catch (_e) {
+      return false;
+    }
+  }
+
+  async function checkDueReminders() {
+    const active = getActiveReminders();
+    if (active.length !== state.reminders.length) {
+      await saveReminders();
+    }
+    const now = Date.now();
+    let changed = false;
+
+    for (const rem of active) {
+      if (!rem.notified && now >= rem.dueTs) {
+        rem.notified = true;
+        changed = true;
+        const targetLabel = Storage.getTimingMeta(rem.targetTiming).label;
+        const title = `食後${rem.offsetHours}時間の測定時刻です`;
+        const body = `「${targetLabel}」の血糖値を記録しましょう`;
+
+        fireBrowserNotification(title, body, rem.targetTiming, `postmeal-${rem.id}`);
+        if (navigator.vibrate) {
+          try { navigator.vibrate([200, 100, 200]); } catch (_e) {}
+        }
+        playReminderChime();
+        showToast(`⏰ ${title}（${targetLabel}）`);
+      }
+    }
+
+    if (changed) {
+      await saveReminders();
+    }
+    renderReminderBar();
+  }
+
+  function renderReminderBar() {
+    const bar = $('reminderBar');
+    if (!bar) return;
+    const active = getActiveReminders().sort((a, b) => a.dueTs - b.dueTs);
+
+    if (active.length === 0) {
+      bar.hidden = true;
+      bar.innerHTML = '';
+      bar.classList.remove('is-due');
+      return;
+    }
+
+    const now = Date.now();
+    const anyDue = active.some((r) => now >= r.dueTs);
+    bar.hidden = false;
+    bar.classList.toggle('is-due', anyDue);
+
+    const pillsHtml = active
+      .map((r) => {
+        const diff = r.dueTs - now;
+        const isDue = diff <= 0;
+        const dueDate = new Date(r.dueTs);
+        const clockStr = `${pad2(dueDate.getHours())}:${pad2(dueDate.getMinutes())}`;
+        const timeText = isDue
+          ? `測定時刻 (${clockStr})`
+          : `あと${formatCountdown(diff)}`;
+        return `<span class="rem-pill ${isDue ? 'is-due' : ''}">${isDue ? '⏰' : '⏱'} ${r.offsetHours}h後 <span class="rem-pill-time">${escapeHtml(timeText)}</span></span>`;
+      })
+      .join('');
+
+    const primaryTarget = active[0].targetTiming;
+    const needsPerm = typeof Notification !== 'undefined' && Notification.permission === 'default';
+
+    bar.innerHTML = `
+      <div class="reminder-chips">${pillsHtml}</div>
+      <div class="reminder-actions">
+        ${anyDue ? `<button type="button" class="rem-action-btn" data-rem-record="${escapeHtml(primaryTarget)}">記録する</button>` : ''}
+        ${needsPerm ? `<button type="button" class="rem-action-btn is-ghost" data-rem-perm="1">通知ON</button>` : ''}
+        <button type="button" class="rem-close-btn" data-rem-clear="1" aria-label="リマインダーを消す" title="リマインダーを消す">×</button>
+      </div>
+    `;
+  }
+
+  function updateNotifPermUI() {
+    const statusEl = $('notifPermStatus');
+    const reqBtn = $('requestNotifPermBtn');
+    const testBtn = $('testNotifBtn');
+    if (!statusEl) return;
+
+    if (typeof Notification === 'undefined') {
+      statusEl.textContent = 'ブラウザ通知：この環境は未対応です（アプリ内表示のみ）';
+      if (reqBtn) reqBtn.disabled = true;
+      if (testBtn) testBtn.disabled = true;
+      return;
+    }
+
+    const p = Notification.permission;
+    if (p === 'granted') {
+      statusEl.textContent = 'ブラウザ通知：許可済み（有効）';
+      if (reqBtn) { reqBtn.disabled = true; reqBtn.textContent = '許可済み'; }
+      if (testBtn) testBtn.disabled = false;
+    } else if (p === 'denied') {
+      statusEl.textContent = 'ブラウザ通知：ブロックされています（Chromeのサイト設定で許可してください）';
+      if (reqBtn) { reqBtn.disabled = true; reqBtn.textContent = 'ブロック中'; }
+      if (testBtn) testBtn.disabled = true;
+    } else {
+      statusEl.textContent = 'ブラウザ通知：未設定（「通知を許可する」を押すと通知できます）';
+      if (reqBtn) { reqBtn.disabled = false; reqBtn.textContent = '通知を許可する'; }
+      if (testBtn) testBtn.disabled = false;
+    }
+  }
+
+  async function requestBrowserNotificationPermission() {
+    if (typeof Notification === 'undefined') {
+      showToast('このブラウザは通知に対応していません');
+      return;
+    }
+    try {
+      const result = await Notification.requestPermission();
+      updateNotifPermUI();
+      renderReminderBar();
+      if (result === 'granted') {
+        showToast('ブラウザ通知を有効にしました');
+      } else if (result === 'denied') {
+        showToast('通知がブロックされています（設定から変更できます）');
+      }
+    } catch (_e) {
+      showToast('通知許可のリクエストに失敗しました');
+    }
+  }
+
+  function jumpToPostMealEntry(targetTiming) {
+    switchView('home');
+    state.entryDateTimeManual = false;
+    setEntryToNow();
+    if (targetTiming && Storage.TIMING_OPTIONS.some((t) => t.id === targetTiming)) {
+      state.entryTiming = targetTiming;
+      state.entryTimingManual = true;
+      renderEntryTimingChips();
+    }
+    const input = $('entryGlucose');
+    if (input) input.focus();
   }
 
   // ---------- Header & Home HbA1c Rendering ----------
@@ -863,6 +1143,9 @@
     $('setHigh').value = state.settings.highThreshold;
     $('setVeryHigh').value = state.settings.veryHighThreshold;
     $('setHba1cAnchor').value = state.settings.hba1cAnchor || 'latest';
+    if ($('setReminderEnabled')) $('setReminderEnabled').checked = Boolean(state.settings.postMealReminderEnabled);
+    if ($('setReminderSound')) $('setReminderSound').checked = Boolean(state.settings.postMealReminderSound);
+    updateNotifPermUI();
   }
 
   async function handleAddMedication(ev) {
@@ -1357,22 +1640,88 @@
     $('entryGlucose').addEventListener('input', updateLiveGlucoseStatus);
     $('quickEntryForm').addEventListener('submit', handleQuickEntrySubmit);
 
-    // Keep date/time fresh when Android/iOS PWA resumes from background or stays open
+    // Keep date/time fresh & check due post-meal reminders on resume
     document.addEventListener('visibilitychange', () => {
       if (document.visibilityState === 'hidden') {
         state.lastHiddenAt = Date.now();
       } else if (document.visibilityState === 'visible') {
         const hiddenMs = state.lastHiddenAt ? Date.now() - state.lastHiddenAt : 0;
         syncEntryNowIfAuto(hiddenMs > 3 * 3600000);
+        checkDueReminders();
       }
     });
-    window.addEventListener('focus', () => syncEntryNowIfAuto(false));
-    window.addEventListener('pageshow', () => syncEntryNowIfAuto(false));
+    window.addEventListener('focus', () => {
+      syncEntryNowIfAuto(false);
+      checkDueReminders();
+    });
+    window.addEventListener('pageshow', () => {
+      syncEntryNowIfAuto(false);
+      checkDueReminders();
+    });
     setInterval(() => {
       if (document.visibilityState === 'visible') {
         syncEntryNowIfAuto(false);
+        checkDueReminders();
       }
     }, 15000);
+    // Live 1-second countdown refresh when any reminder bar is active & visible
+    setInterval(() => {
+      if (document.visibilityState === 'visible' && getActiveReminders().length > 0) {
+        renderReminderBar();
+      }
+    }, 1000);
+
+    // Reminder bar click delegation
+    const remBar = $('reminderBar');
+    if (remBar) {
+      remBar.addEventListener('click', async (ev) => {
+        const recordBtn = ev.target.closest('[data-rem-record]');
+        if (recordBtn) {
+          jumpToPostMealEntry(recordBtn.dataset.remRecord);
+          return;
+        }
+        if (ev.target.closest('[data-rem-perm]')) {
+          await requestBrowserNotificationPermission();
+          return;
+        }
+        if (ev.target.closest('[data-rem-clear]')) {
+          state.reminders = [];
+          await saveReminders();
+          renderReminderBar();
+          showToast('食後リマインダーを解除しました');
+        }
+      });
+    }
+
+    // Reminder settings controls
+    const remEnabled = $('setReminderEnabled');
+    if (remEnabled) {
+      remEnabled.addEventListener('change', async () => {
+        state.settings.postMealReminderEnabled = remEnabled.checked;
+        await Storage.saveMeta('settings', state.settings).catch(() => {});
+        showToast(remEnabled.checked ? '食後リマインダーを有効にしました' : '食後リマインダーを無効にしました');
+      });
+    }
+    const remSound = $('setReminderSound');
+    if (remSound) {
+      remSound.addEventListener('change', async () => {
+        state.settings.postMealReminderSound = remSound.checked;
+        await Storage.saveMeta('settings', state.settings).catch(() => {});
+      });
+    }
+    const reqPermBtn = $('requestNotifPermBtn');
+    if (reqPermBtn) reqPermBtn.addEventListener('click', requestBrowserNotificationPermission);
+    const testNotifBtn = $('testNotifBtn');
+    if (testNotifBtn) {
+      testNotifBtn.addEventListener('click', async () => {
+        if (typeof Notification !== 'undefined' && Notification.permission === 'default') {
+          await requestBrowserNotificationPermission();
+        }
+        playReminderChime();
+        const sent = await fireBrowserNotification('テスト通知（血糖ログ）', '食後リマインダーの通知はこのように表示されます', 'lunch_after', 'glucolog-test');
+        showToast(sent ? 'テスト通知を送信しました' : 'アプリ内表示でお知らせします（通知は未許可）');
+      });
+    }
 
     // Timing chips
     $('entryTimingChips').addEventListener('click', (ev) => {
@@ -1708,6 +2057,7 @@
     state.records = loaded.records;
     state.medications = loaded.medications;
     state.presets = loaded.presets;
+    state.reminders = loaded.reminders || [];
     state.settings = loaded.settings;
 
     bindEvents();
@@ -1717,7 +2067,15 @@
     renderEntryMedChips();
     renderEntryExtraTags();
     renderHomeSummary();
+    await checkDueReminders();
     requestAnimationFrame(() => renderHomeChart());
+
+    // Handle timing deep-link from notification click
+    const params = new URLSearchParams(location.search);
+    const notifTiming = params.get('timing');
+    if (notifTiming && Storage.TIMING_OPTIONS.some((t) => t.id === notifTiming)) {
+      jumpToPostMealEntry(notifTiming);
+    }
 
     // Ask browser to protect IndexedDB data from automatic eviction
     Storage.requestPersistentStorage();
@@ -1725,6 +2083,11 @@
     // Register Service Worker when served over HTTP(S) for PWA offline installability
     if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1')) {
       navigator.serviceWorker.register('./sw.js').catch(() => {});
+      navigator.serviceWorker.addEventListener('message', (ev) => {
+        if (ev.data && ev.data.type === 'REMINDER_CLICK') {
+          jumpToPostMealEntry(ev.data.targetTiming);
+        }
+      });
     }
   }
 

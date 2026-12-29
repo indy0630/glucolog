@@ -18,6 +18,8 @@
     hba1cMinDays: 7,
     hba1cMinCount: 21,
     hba1cAnchor: 'latest', // 'latest' | 'today'
+    postMealReminderEnabled: true,
+    postMealReminderSound: true,
   };
 
   function safeHexColor(color, fallback) {
@@ -48,7 +50,28 @@
       hba1cMinDays: clampInt(src.hba1cMinDays, 3, 60, DEFAULT_SETTINGS.hba1cMinDays),
       hba1cMinCount: clampInt(src.hba1cMinCount, 7, 200, DEFAULT_SETTINGS.hba1cMinCount),
       hba1cAnchor: src.hba1cAnchor === 'today' ? 'today' : 'latest',
+      postMealReminderEnabled: src.postMealReminderEnabled !== undefined ? Boolean(src.postMealReminderEnabled) : DEFAULT_SETTINGS.postMealReminderEnabled,
+      postMealReminderSound: src.postMealReminderSound !== undefined ? Boolean(src.postMealReminderSound) : DEFAULT_SETTINGS.postMealReminderSound,
     };
+  }
+
+  function normalizeReminders(raw) {
+    if (!Array.isArray(raw)) return [];
+    const validTargets = new Set(['breakfast_after', 'lunch_after', 'dinner_after']);
+    const validMeals = new Set(['breakfast_before', 'lunch_before', 'dinner_before']);
+    return raw
+      .filter((r) => r && typeof r === 'object' && validTargets.has(r.targetTiming) && isFinite(Number(r.dueTs)))
+      .slice(0, 6)
+      .map((r) => ({
+        id: typeof r.id === 'string' && r.id.trim() ? r.id.trim() : generateId(),
+        mealTiming: validMeals.has(r.mealTiming) ? r.mealTiming : 'breakfast_before',
+        targetTiming: r.targetTiming,
+        offsetHours: Number(r.offsetHours) === 2 ? 2 : 1,
+        baseTs: isFinite(Number(r.baseTs)) ? Number(r.baseTs) : Number(r.dueTs) - (Number(r.offsetHours) === 2 ? 2 : 1) * 3600000,
+        dueTs: Number(r.dueTs),
+        notified: Boolean(r.notified),
+        dismissed: Boolean(r.dismissed),
+      }));
   }
 
   function normalizeMedication(med, idx) {
@@ -169,16 +192,17 @@
   function readLS() {
     try {
       const raw = localStorage.getItem(LS_KEY);
-      if (!raw) return { records: [], medications: [], presets: [], settings: { ...DEFAULT_SETTINGS } };
+      if (!raw) return { records: [], medications: [], presets: [], reminders: [], settings: { ...DEFAULT_SETTINGS } };
       const parsed = JSON.parse(raw);
       return {
         records: Array.isArray(parsed.records) ? parsed.records : [],
         medications: Array.isArray(parsed.medications) ? parsed.medications : [],
         presets: Array.isArray(parsed.presets) ? parsed.presets : [],
+        reminders: normalizeReminders(parsed.reminders),
         settings: normalizeSettings(parsed.settings),
       };
     } catch (_e) {
-      return { records: [], medications: [], presets: [], settings: { ...DEFAULT_SETTINGS } };
+      return { records: [], medications: [], presets: [], reminders: [], settings: { ...DEFAULT_SETTINGS } };
     }
   }
 
@@ -266,6 +290,7 @@
       records,
       medications: Array.isArray(metaMap.medications) ? metaMap.medications : [],
       presets: Array.isArray(metaMap.presets) ? metaMap.presets : [],
+      reminders: normalizeReminders(metaMap.reminders),
       settings: normalizeSettings(metaMap.settings),
     };
   }
@@ -424,6 +449,7 @@
     normalizeSettings,
     normalizeMedication,
     normalizePreset,
+    normalizeReminders,
     requestPersistentStorage,
     generateId,
     normalizeRecord,
